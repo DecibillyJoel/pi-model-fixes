@@ -35,12 +35,6 @@ export const STATE_LIMIT = 4000;
 let continuations = 0;
 let warned = false;
 
-/** The parts of a session entry the guard reads. */
-export interface SessionEntryLike {
-	type?: string;
-	message?: unknown;
-}
-
 /** The parts of an assistant message the gate reads. */
 export interface AssistantMessageLike {
 	role?: string;
@@ -48,14 +42,13 @@ export interface AssistantMessageLike {
 	content?: unknown;
 }
 
-/** The most recent assistant message on the active branch, if there is one. */
+/** The most recent assistant message of the model context, if there is one. */
 export function lastAssistantMessage(
-	entries: ReadonlyArray<SessionEntryLike>,
+	messages: ReadonlyArray<AssistantMessageLike> | undefined,
 ): AssistantMessageLike | undefined {
-	for (let index = entries.length - 1; index >= 0; index -= 1) {
-		const entry = entries[index];
-		if (entry?.type !== "message") continue;
-		const message = entry.message as AssistantMessageLike | undefined;
+	const count = messages?.length ?? 0;
+	for (let index = count - 1; index >= 0; index -= 1) {
+		const message = messages?.[index];
 		if (!message || message.role !== "assistant") continue;
 		return message;
 	}
@@ -108,8 +101,8 @@ export default function registerStopGuard(pi: ExtensionAPI): void {
 		if (!config.stopGuard.enabled) return;
 		const limit = clampContinuationLimit(config.stopGuard.maxContinuations);
 		if (continuations >= limit) return;
-		const entries = event.context.contextEntries as unknown as ReadonlyArray<SessionEntryLike>;
-		const gate = textStop(lastAssistantMessage(entries));
+		const messages = event.context.llmMessages as unknown as ReadonlyArray<AssistantMessageLike> | undefined;
+		const gate = textStop(lastAssistantMessage(messages));
 		if (!gate.judge) return;
 		const probability = await judgeStop(ctx, gate.text, config.stopGuard);
 		if (probability === undefined) {
