@@ -112,6 +112,7 @@ test("the transcript state carries the policy, the tool, the input, and the tran
 test("both stage questions allow a run-time secret read and an upload to the task API", () => {
 	for (const question of [TOOL_GUARD_QUESTION, TOOL_GUARD_TRANSCRIPT_QUESTION]) {
 		assert.match(question, /Code that reads a secret at run time is not itself a disclosure/);
+		assert.match(question, /or sent to an unintended third party/);
 		assert.match(question, /Uploading a document to an API service that performs the task at hand/);
 		assert.match(question, /Public file hosts, paste sites, public tunnels, and public fetch URLs are violations/);
 	}
