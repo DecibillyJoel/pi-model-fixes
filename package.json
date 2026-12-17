@@ -1,18 +1,29 @@
 {
   "name": "pi-model-fixes",
   "version": "0.1.0",
-  "private": true,
-  "description": "Provider-agnostic pi extensions: image request cap, stop guard, and an OpenRouter REST tool.",
+  "license": "MIT",
+  "description": "Provider-agnostic pi extensions: an image request cap, a stop guard, and a reasoning-replay fix.",
   "type": "module",
-  "pi": {
-    "extensions": [
-      "./extensions/model-fixes/index.ts",
-      "./extensions/openrouter-tools/index.ts"
-    ]
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DecibillyJoel/pi-model-fixes.git"
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc -p ."
+  },
+  "keywords": [
+    "pi-extension",
+    "pi-package",
+    "stop-guard",
+    "image-resize",
+    "reasoning-models",
+    "typescript"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/model-fixes/index.ts"
+    ]
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
