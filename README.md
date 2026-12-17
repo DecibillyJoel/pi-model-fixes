@@ -1,6 +1,6 @@
 # pi-model-fixes
 
-Pi extensions that fix common model failures for every provider: a stop guard, an image guard, and a reasoning-replay fix.
+Pi extensions that fix common model failures for every provider: a stop guard, an image guard, a tool guard, and a reasoning-replay fix.
 
 ## What it does
 
@@ -8,12 +8,13 @@ The package has one extension:
 
 | Part | Path | What it does |
 | --- | --- | --- |
-| Model fixes | `extensions/model-fixes/index.ts` | Registers the stop guard, the image guard and the reasoning-replay fix. All three run for every provider. |
+| Model fixes | `extensions/model-fixes/index.ts` | Registers the stop guard, the image guard, the tool guard and the reasoning-replay fix. All four run for every provider. |
 
 With this package you can:
 
 - Keep a long run going when the model stops early.
 - Keep an image request under the provider's byte limit.
+- Ask before a tool call that breaks a principle in the global `AGENTS.md`.
 - Fix a resumed session that returns `400 missing_tool_call_reasoning`.
 
 ## Install
@@ -26,7 +27,7 @@ pi loads the entry point declared under the `pi` key in `package.json`: `extensi
 
 ## Use
 
-The three fixes start with pi. They need no command.
+The four fixes start with pi. They need no command.
 
 ## Configuration
 
@@ -34,7 +35,7 @@ The extension reads and writes the `modelFixes` key in `~/.pi/agent/settings.jso
 
 | Key | Meaning |
 | --- | --- |
-| `modelFixes` | Settings for the stop guard and the image guard. See [Stop guard](#stop-guard) and [Image guard](#image-guard). |
+| `modelFixes` | Settings for the stop guard, the image guard and the tool guard. See [Stop guard](#stop-guard), [Image guard](#image-guard) and [Tool guard](#tool-guard). |
 
 The default block:
 
@@ -49,6 +50,13 @@ The default block:
   "imageGuard": {
     "enabled": true,
     "maxRequestBytes": 4500000
+  },
+  "toolGuard": {
+    "enabled": true,
+    "provider": "openrouter",
+    "model": "~typesafe/jev-latest",
+    "threshold": 0.5,
+    "timeoutMs": 15000
   }
 }
 ```
@@ -114,6 +122,40 @@ When a shrink fails, the guard replaces that image with a text note. The guard c
 
 The default resize profile is 2000 pixels wide, 2000 pixels high, 4 000 000 bytes and JPEG quality 80. A model `inputLimits.images.resize` overrides the profile.
 
+## Tool guard
+
+The tool guard asks a classifier model about each tool call before the call runs. The question is whether the call is likely to violate a security, privacy, safety, or morality principle in the global `AGENTS.md` file. A flagged call opens an approval window.
+
+The policy file is `<agent dir>/AGENTS.md`. The guard uses `PI_CODING_AGENT_DIR` as the agent directory when the variable exists. Otherwise it uses `~/.pi/agent`. The guard reads the file once per session.
+
+The extension calls the classifier through pi's model registry for each tool call. Each call costs money. The guard fails open. A missing classifier, a failed classification, a timeout, a missing policy file or no approval window allows the call. The guard reports one warning.
+
+```json
+"toolGuard": {
+  "enabled": true,
+  "provider": "openrouter",
+  "model": "~typesafe/jev-latest",
+  "threshold": 0.5,
+  "timeoutMs": 15000
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `enabled` | Turns the guard on or off. Default on. |
+| `provider` | The provider that serves the classifier model. |
+| `model` | The classifier model. |
+| `threshold` | The violation probability at or above which the window opens. Default 0.5. The guard clamps a value outside 0 to 1. |
+| `timeoutMs` | The limit for one classification, in milliseconds. Default 15000. |
+
+The window shows the tool name, the violation probability and the tool input as JSON. The body of the input has a fixed viewport of 3 to 20 lines. Use `pageUp` and `pageDown` to scroll, and `home` and `end` to jump. The mouse wheel also scrolls in fullscreen mode.
+
+The actions are Deny and Accept. `escape` denies. A denied call does not run. The extension blocks the call and stops the run. Queued messages return to the editor.
+
+The classifier state holds three keys: `policy`, `tool` and `input`. The guard cuts the policy at 30 000 characters and the input at 20 000 characters. The guard asks one boolean question, `policy_violation`, and reads the `probability` field of the answer.
+
+The guard runs for every provider. It reads the `modelFixes` settings on each tool call.
+
 ## Reasoning replay fix
 
 pi replays session history without server state. A gateway that validates reasoning items rejects a replayed tool-call turn when that turn has no non-empty `reasoning_text` item. The gateway returns `400 missing_tool_call_reasoning`.
@@ -140,9 +182,11 @@ The `session_start` hook needs internal pi APIs: `context.modelRegistry.find(...
 
 ## Behaviour notes
 
-1. The guards read their settings on each event. A settings change applies to the next stop or request.
+1. The guards read their settings on each event. A settings change applies to the next stop, request or tool call.
 2. The image guard runs on a copy of the message list. The stored history keeps every image.
 3. The stop guard warns once when the classifier is missing. The run ends at that stop.
+4. The tool guard warns once per session. The first problem allows the call and later calls run in the same way.
+5. The tool guard stops a denied run with `ctx.abort()`. The queued text moves to the editor and is not lost.
 
 ## Uninstall
 

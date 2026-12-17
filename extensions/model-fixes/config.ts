@@ -6,8 +6,10 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_MAX_CONTINUATIONS, clampContinuationLimit } from "./stop-gate.js";
+import { DEFAULT_TOOL_GUARD_THRESHOLD, DEFAULT_TOOL_GUARD_TIMEOUT_MS, clampThreshold } from "./tool-gate.js";
 
-export const AGENT_DIR = join(homedir(), ".pi", "agent");
+/** The pi agent directory. PI_CODING_AGENT_DIR wins, as it does in pi itself. */
+export const AGENT_DIR = process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent");
 export const SETTINGS_PATH = join(AGENT_DIR, "settings.json");
 
 /**
@@ -45,9 +47,19 @@ export interface ImageGuardConfig {
 	maxRequestBytes: number;
 }
 
+/** Provider and model the tool guard asks, and when it asks the user. */
+export interface ToolGuardConfig {
+	enabled: boolean;
+	provider: string;
+	model: string;
+	threshold: number;
+	timeoutMs: number;
+}
+
 export interface ModelFixesConfig {
 	stopGuard: StopGuardConfig;
 	imageGuard: ImageGuardConfig;
+	toolGuard: ToolGuardConfig;
 }
 
 export const DEFAULT_CONFIG: ModelFixesConfig = {
@@ -60,6 +72,13 @@ export const DEFAULT_CONFIG: ModelFixesConfig = {
 	imageGuard: {
 		enabled: true,
 		maxRequestBytes: PROVIDER_MAX_REQUEST_BYTES,
+	},
+	toolGuard: {
+		enabled: true,
+		provider: "openrouter",
+		model: "~typesafe/jev-latest",
+		threshold: DEFAULT_TOOL_GUARD_THRESHOLD,
+		timeoutMs: DEFAULT_TOOL_GUARD_TIMEOUT_MS,
 	},
 };
 
@@ -90,6 +109,7 @@ export async function loadConfig(): Promise<ModelFixesConfig> {
 	if (!block || typeof block !== "object") return DEFAULT_CONFIG;
 	const stop = (block as { stopGuard?: unknown }).stopGuard as Record<string, unknown> | undefined;
 	const image = (block as { imageGuard?: unknown }).imageGuard as Record<string, unknown> | undefined;
+	const tool = (block as { toolGuard?: unknown }).toolGuard as Record<string, unknown> | undefined;
 	return {
 		stopGuard: {
 			enabled: flag(stop?.enabled, DEFAULT_CONFIG.stopGuard.enabled),
@@ -102,6 +122,13 @@ export async function loadConfig(): Promise<ModelFixesConfig> {
 		imageGuard: {
 			enabled: flag(image?.enabled, DEFAULT_CONFIG.imageGuard.enabled),
 			maxRequestBytes: positive(image?.maxRequestBytes, DEFAULT_CONFIG.imageGuard.maxRequestBytes),
+		},
+		toolGuard: {
+			enabled: flag(tool?.enabled, DEFAULT_CONFIG.toolGuard.enabled),
+			provider: text(tool?.provider, DEFAULT_CONFIG.toolGuard.provider),
+			model: text(tool?.model, DEFAULT_CONFIG.toolGuard.model),
+			threshold: clampThreshold(tool?.threshold, DEFAULT_CONFIG.toolGuard.threshold),
+			timeoutMs: positive(tool?.timeoutMs, DEFAULT_CONFIG.toolGuard.timeoutMs),
 		},
 	};
 }

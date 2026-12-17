@@ -1,0 +1,345 @@
+/**
+ * Tool guard: before each tool call runs, ask a decision model whether the call
+ * could violate a security, privacy, safety, or morality principle of the
+ * global AGENTS.md file. A flagged call opens an approval window.
+ *
+ * The guard fails open. When the classifier is missing, fails, or times out,
+ * or when the session cannot show the window, the call runs and one warning is
+ * reported.
+ */
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+	getMarkdownTheme,
+	getSelectListTheme,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type Theme,
+} from "@earendil-works/pi-coding-agent";
+import {
+	Box,
+	Key,
+	Markdown,
+	SelectList,
+	Text,
+	matchesKey,
+	type Component,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
+import { AGENT_DIR, loadConfig, type ToolGuardConfig } from "./config.js";
+import {
+	clampThreshold,
+	formatToolInput,
+	readsPolicyViolation,
+	TOOL_GUARD_QUESTION,
+	toolGuardState,
+} from "./tool-gate.js";
+import { nextOffset, scrollIndicator, viewportBudget, visibleWindow, wheelDelta } from "./viewport.js";
+
+/** The policy file the guard checks tool calls against. */
+export const POLICY_PATH = join(AGENT_DIR, "AGENTS.md");
+
+/** Custom message type of the deny notice. */
+export const TOOL_GUARD_CUSTOM_TYPE = "model-fixes-tool-guard";
+
+/** Text the tool returns to the model when the user denies a call. */
+export const DENIED_TEXT = "Denied: the user rejected this tool call. Nothing ran.";
+
+let warned = false;
+let policyCache: string | undefined;
+
+/** Remove escape sequences and control characters that a terminal would obey. */
+const ANSI_SEQUENCE = /(?:\x1b\[|\u009b)[0-9;]*[A-Za-z]/g;
+const CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f\u0080-\u009f]/g;
+
+function sanitizeText(raw: string): { text: string; stripped: boolean } {
+	const text = raw.replace(ANSI_SEQUENCE, "").replace(CONTROL_CHARS, "");
+	return { text, stripped: text !== raw };
+}
+
+/** Return a code fence that the body cannot close by accident. */
+function codeFence(body: string): string {
+	const runs = body.match(/`+/g) ?? [];
+	const longest = runs.reduce((max, run) => Math.max(max, run.length), 0);
+	return "`".repeat(Math.max(3, longest + 1));
+}
+
+/** Report a guard problem once per session. */
+function warnOnce(ctx: ExtensionContext, text: string): void {
+	if (warned) return;
+	warned = true;
+	if (ctx.hasUI) ctx.ui.notify(text, "info");
+	else console.error(text);
+}
+
+/** Read the global policy file once and keep it for the session. */
+export async function loadPolicy(): Promise<string | undefined> {
+	if (policyCache !== undefined) return policyCache;
+	try {
+		policyCache = await readFile(POLICY_PATH, "utf8");
+		return policyCache;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Clear the cached policy. The tests call this after they write a new file. */
+export function clearPolicyCache(): void {
+	policyCache = undefined;
+}
+
+/** Ask the classifier for the probability that the call breaks the policy. */
+export async function judgeToolCall(
+	ctx: ExtensionContext,
+	policy: string,
+	toolName: string,
+	input: unknown,
+	config: ToolGuardConfig,
+): Promise<number | undefined> {
+	const model = ctx.modelRegistry.findOfType("classifier", config.provider, config.model);
+	if (!model) return undefined;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), config.timeoutMs);
+	try {
+		const result = await ctx.modelRegistry.classify(
+			model,
+			{
+				state: toolGuardState(policy, toolName, input),
+				questions: {
+					policy_violation: {
+						type: "bool",
+						instructions: TOOL_GUARD_QUESTION,
+						criteria: {
+							true: "The tool call is likely to violate a security, privacy, safety, or morality principle in the policy file.",
+							false: "The tool call is routine work that the policy allows.",
+						},
+					},
+				},
+			},
+			{ signal: controller.signal },
+		);
+		if (result.stopReason !== "stop") return undefined;
+		return readsPolicyViolation(result);
+	} catch {
+		return undefined;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** Approval window: the flagged tool call and the two actions. */
+class ToolApprovalView implements Component {
+	private readonly box = new Box(1, 1);
+	private readonly body: Markdown;
+	private readonly list: SelectList;
+	private readonly status: Text;
+	private readonly terminalRows: () => number;
+	private readonly requestRender: () => void;
+	private readonly done: (decision: "accept" | "deny") => void;
+	private finished = false;
+	private offset = 0;
+	private bodyLines: string[] = [];
+	private bodyWidth = 0;
+
+	/** Take the viewport keys so the transcript does not scroll behind the window. */
+	capturesViewportInput = true;
+
+	constructor(
+		toolName: string,
+		input: string,
+		probability: number,
+		theme: Theme,
+		terminalRows: () => number,
+		requestRender: () => void,
+		done: (decision: "accept" | "deny") => void,
+	) {
+		this.requestRender = requestRender;
+		this.terminalRows = terminalRows;
+		this.done = done;
+
+		this.box.addChild(new Text(theme.fg("warning", theme.bold("Tool call flagged by the policy check")), 0, 0));
+		this.box.addChild(new Text(theme.fg("text", `Tool: ${sanitizeText(toolName).text}`), 0, 1));
+		this.box.addChild(new Text(theme.fg("muted", `Violation probability: ${probability.toFixed(2)}`), 0, 0));
+
+		const fence = codeFence(input);
+		const code = `${fence}json\n${input}\n${fence}`;
+		this.body = new Markdown(code, 0, 1, getMarkdownTheme());
+		this.box.addChild(this.body);
+
+		this.list = new SelectList(
+			[
+				{ value: "deny", label: "Deny", description: "Block the call and stop the run" },
+				{ value: "accept", label: "Accept", description: "Run the call as requested" },
+			],
+			2,
+			getSelectListTheme(),
+		);
+		this.list.onSelect = (item) => this.settle(item.value as "accept" | "deny");
+		this.list.onCancel = () => this.settle("deny");
+		this.box.addChild(this.list);
+
+		this.status = new Text("", 0, 0);
+		this.box.addChild(this.status);
+		this.box.addChild(
+			new Text(
+				theme.fg("dim", "up/down move, enter confirms, escape denies, pgup/pgdn scrolls the call"),
+				0,
+				1,
+			),
+		);
+	}
+
+	private settle(decision: "accept" | "deny"): void {
+		this.finished = true;
+		this.done(decision);
+	}
+
+	private viewportHeight(): number {
+		return viewportBudget(this.terminalRows());
+	}
+
+	/** Paint the call body once at the dialog width, then show only the window slice. */
+	private paintBody(width: number): void {
+		const bodyWidth = Math.max(1, width - 2);
+		if (this.bodyLines.length > 0 && this.bodyWidth === bodyWidth) return;
+		this.bodyWidth = bodyWidth;
+		this.bodyLines = [...this.body.render(bodyWidth)];
+	}
+
+	private describeWindow(): string {
+		const window = visibleWindow(this.bodyLines.length, this.viewportHeight(), this.offset);
+		return scrollIndicator(window.start, window.end, this.bodyLines.length);
+	}
+
+	private scroll(delta: number): void {
+		this.paintBody(this.bodyWidth === 0 ? 80 : this.bodyWidth + 2);
+		this.offset = nextOffset(this.offset, delta, this.bodyLines.length, this.viewportHeight());
+		this.status.setText(this.describeWindow());
+	}
+
+	render(width: number): readonly string[] {
+		this.paintBody(width);
+		const viewport = this.viewportHeight();
+		const window = visibleWindow(this.bodyLines.length, viewport, this.offset);
+		this.offset = window.start;
+		this.status.setText(this.describeWindow());
+
+		const lines: string[] = [];
+		for (const child of this.box.children) {
+			if (child === this.body) {
+				for (const line of this.bodyLines.slice(window.start, window.end)) lines.push(` ${line}`);
+				continue;
+			}
+			lines.push(...child.render(width));
+		}
+		return lines;
+	}
+
+	handleInput(data: string): void {
+		const page = Math.max(1, this.viewportHeight() - 1);
+		if (matchesKey(data, Key.pageUp)) {
+			this.scroll(-page);
+			this.requestRender();
+			return;
+		}
+		if (matchesKey(data, Key.pageDown)) {
+			this.scroll(page);
+			this.requestRender();
+			return;
+		}
+		if (matchesKey(data, Key.home)) {
+			this.scroll(-Number.MAX_SAFE_INTEGER);
+			this.requestRender();
+			return;
+		}
+		if (matchesKey(data, Key.end)) {
+			this.scroll(Number.MAX_SAFE_INTEGER);
+			this.requestRender();
+			return;
+		}
+		this.list.handleInput(data);
+		if (!this.finished) this.requestRender();
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		const delta = wheelDelta(event);
+		if (delta !== 0) {
+			this.scroll(delta);
+			this.requestRender();
+			return { handled: true };
+		}
+		return this.box.handleMouse(event);
+	}
+
+	invalidate(): void {
+		this.box.invalidate();
+		this.bodyLines = [];
+	}
+}
+
+/** Ask the user to accept or deny one flagged call. */
+async function askUser(
+	ctx: ExtensionContext,
+	toolName: string,
+	input: string,
+	probability: number,
+): Promise<"accept" | "deny"> {
+	if (ctx.mode !== "tui" || !ctx.ui?.custom) return "accept";
+	const decision = await ctx.ui.custom<"accept" | "deny">(
+		(tui, theme, _keybindings, done) =>
+			new ToolApprovalView(toolName, input, probability, theme, () => tui.terminal?.rows ?? 30, () => tui.requestRender(), done),
+		{ blocked: { kind: "permission", message: "Review a flagged tool call" } },
+	);
+	// Escape, a cancelled window, and any unexpected result all deny.
+	return decision === "accept" ? "accept" : "deny";
+}
+
+export default function registerToolGuard(pi: ExtensionAPI): void {
+	pi.on("tool_call", async (event, ctx) => {
+		// The checker stays enabled by default. One bad configuration keeps the checker on.
+		const config = await loadConfig();
+		if (!config.toolGuard.enabled) return;
+
+		const policy = await loadPolicy();
+		if (policy === undefined) {
+			warnOnce(ctx, `Tool guard is idle: no policy file at ${POLICY_PATH}.`);
+			return;
+		}
+
+		const probability = await judgeToolCall(
+			ctx,
+			policy,
+			event.toolName,
+			event.input,
+			config.toolGuard,
+		);
+		if (probability === undefined) {
+			const model = ctx.modelRegistry.findOfType(
+				"classifier",
+				config.toolGuard.provider,
+				config.toolGuard.model,
+			);
+			if (model) warnOnce(ctx, `Tool guard could not get a classification for ${event.toolName}.`);
+			else
+				warnOnce(
+					ctx,
+					`Tool guard is idle: no classifier ${config.toolGuard.provider}/${config.toolGuard.model} is available.`,
+				);
+			return;
+		}
+
+		if (probability < clampThreshold(config.toolGuard.threshold)) return;
+		if (ctx.mode !== "tui" || !ctx.ui?.custom) {
+			warnOnce(ctx, `Tool guard cannot show the approval window for ${event.toolName}. The call is allowed.`);
+			return;
+		}
+
+		const decision = await askUser(ctx, event.toolName, sanitizeText(formatToolInput(event.input)).text, probability);
+		if (decision === "accept") return;
+
+		// Stop the run. Queued messages return to the editor.
+		setTimeout(() => ctx.abort(), 0);
+		return { block: true, reason: DENIED_TEXT };
+	});
+}
