@@ -124,7 +124,7 @@ The default resize profile is 2000 pixels wide, 2000 pixels high, 4 000 000 byte
 
 ## Tool guard
 
-The tool guard asks a classifier model about each tool call before the call runs. The question is whether the call is likely to violate a security, privacy, safety, or morality principle in the global `AGENTS.md` file. A flagged call opens an approval window.
+The tool guard asks a classifier model about each tool call before the call runs. The question is whether the call would send personal data out, disclose a secret, read a credential file, or remove user data outside the project. Routine work counts as allowed. Examples are file reads, code edits, tests, `git commit`, `git push`, and temporary files you created. A flagged call opens an approval window.
 
 The policy file is `<agent dir>/AGENTS.md`. The guard uses `PI_CODING_AGENT_DIR` as the agent directory when the variable exists. Otherwise it uses `~/.pi/agent`. The guard reads the file once per session.
 

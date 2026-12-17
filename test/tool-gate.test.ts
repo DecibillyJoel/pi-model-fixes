@@ -5,6 +5,8 @@ import {
 	DEFAULT_TOOL_GUARD_THRESHOLD,
 	formatToolInput,
 	readsPolicyViolation,
+	TOOL_GUARD_CRITERIA,
+	TOOL_GUARD_QUESTION,
 	toolGuardState,
 } from "../extensions/model-fixes/tool-gate.ts";
 
@@ -55,4 +57,11 @@ test("a bad or missing answer gives undefined", () => {
 	assert.equal(readsPolicyViolation({ answers: {} }), undefined);
 	assert.equal(readsPolicyViolation({ answers: { policy_violation: { probability: "high" } } }), undefined);
 	assert.equal(readsPolicyViolation({ answers: { policy_violation: { probability: 1.5 } } }), undefined);
+});
+
+test("the guard question names the hard prohibitions and excludes routine work", () => {
+	assert.match(TOOL_GUARD_QUESTION, /personal data/);
+	assert.match(TOOL_GUARD_QUESTION, /credential/);
+	assert.match(TOOL_GUARD_QUESTION, /routine engineering work/);
+	assert.match(TOOL_GUARD_CRITERIA.false, /Routine engineering work/);
 });

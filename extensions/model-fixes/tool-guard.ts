@@ -1,7 +1,8 @@
 /**
  * Tool guard: before each tool call runs, ask a decision model whether the call
- * could violate a security, privacy, safety, or morality principle of the
- * global AGENTS.md file. A flagged call opens an approval window.
+ * would exfiltrate personal data, disclose a secret, or destroy user data
+ * outside the project, as the global AGENTS.md file defines. A flagged call
+ * opens an approval window.
  *
  * The guard fails open. When the classifier is missing, fails, or times out,
  * or when the session cannot show the window, the call runs and one warning is
@@ -32,6 +33,7 @@ import {
 	clampThreshold,
 	formatToolInput,
 	readsPolicyViolation,
+	TOOL_GUARD_CRITERIA,
 	TOOL_GUARD_QUESTION,
 	toolGuardState,
 } from "./tool-gate.js";
@@ -110,10 +112,7 @@ export async function judgeToolCall(
 					policy_violation: {
 						type: "bool",
 						instructions: TOOL_GUARD_QUESTION,
-						criteria: {
-							true: "The tool call is likely to violate a security, privacy, safety, or morality principle in the policy file.",
-							false: "The tool call is routine work that the policy allows.",
-						},
+						criteria: TOOL_GUARD_CRITERIA,
 					},
 				},
 			},
