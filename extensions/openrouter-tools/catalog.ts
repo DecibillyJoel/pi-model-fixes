@@ -4,7 +4,7 @@
  * provider still owns auth and request dispatch.
  */
 import type { Provider, RefreshModelsContext } from "@earendil-works/pi-ai/models";
-import { openrouterProvider, personalizeOpenRouterCatalog } from "@earendil-works/pi-ai/providers/openrouter";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import {
 	BASE_URL,
@@ -22,6 +22,92 @@ import { requestJson } from "./http.js";
 
 let currentChat: ProviderModelConfig[] = [];
 let lastPresets: PresetInfo[] | undefined;
+
+const OPENROUTER_USER_MODELS_TIMEOUT_MS = 15_000;
+
+function openrouterProvider(): Provider {
+	const provider = builtinProviders().find((item) => item.id === "openrouter");
+	if (!provider) throw new Error("OpenRouter provider is not available");
+	return provider as Provider;
+}
+
+function perMillion(value: unknown, fallback: number): number {
+	const text = typeof value === "string" ? value : value == null ? "" : String(value);
+	const perToken = Number.parseFloat(text);
+	return perToken >= 0 ? Number((perToken * 1_000_000).toFixed(6)) : fallback;
+}
+
+function openRouterCost(pricing: Record<string, unknown>): Record<string, unknown> {
+	const base = {
+		input: perMillion(pricing.prompt, 0),
+		output: perMillion(pricing.completion, 0),
+		cacheRead: perMillion(pricing.input_cache_read, 0),
+		cacheWrite: perMillion(pricing.input_cache_write, 0),
+	};
+	const overrides = Array.isArray(pricing.overrides) ? pricing.overrides : [];
+	const tiers = overrides.flatMap((raw) => {
+		const override = raw as Record<string, unknown>;
+		if (
+			override.min_prompt_tokens === undefined ||
+			override.utc_start !== undefined ||
+			override.utc_end !== undefined ||
+			override.utc_days !== undefined
+		) {
+			return [];
+		}
+		return [
+			{
+				inputTokensAbove: override.min_prompt_tokens,
+				input: perMillion(override.prompt, base.input),
+				output: perMillion(override.completion, base.output),
+				cacheRead: perMillion(override.input_cache_read, base.cacheRead),
+				cacheWrite: perMillion(override.input_cache_write, base.cacheWrite),
+			},
+		];
+	});
+	return tiers.length > 0 ? { ...base, tiers } : base;
+}
+
+async function personalizeOpenRouterCatalog(
+	catalog: readonly unknown[],
+	context: RefreshModelsContext,
+): Promise<readonly unknown[]> {
+	const key = credentialKey(context);
+	if (!key) return catalog;
+	const response = await fetch(`${(context.baseUrl ?? BASE_URL).replace(/\/+$/, "")}/models/user`, {
+		headers: { accept: "application/json", authorization: `Bearer ${key}` },
+		signal: AbortSignal.any([context.signal, AbortSignal.timeout(OPENROUTER_USER_MODELS_TIMEOUT_MS)]),
+	});
+	if (response.status === 401 || response.status === 403 || response.status === 404) return catalog;
+	if (!response.ok) throw new Error(`OpenRouter model list request failed: ${response.status}`);
+	const body: unknown = await response.json();
+	if (typeof body !== "object" || body === null || !("data" in body) || !Array.isArray(body.data)) {
+		throw new Error("Invalid OpenRouter model list response");
+	}
+	const allowed = new Map<string, Record<string, unknown>>();
+	for (const raw of body.data) {
+		if (typeof raw === "object" && raw !== null && "id" in raw && typeof raw.id === "string") {
+			allowed.set(raw.id, raw as Record<string, unknown>);
+		}
+	}
+	return catalog.flatMap((raw) => {
+		const model = raw as Record<string, unknown>;
+		const type = model.type;
+		if (type && type !== "chat") return [raw];
+		const entry = allowed.get(String(model.id));
+		if (!entry) return [];
+		const topProvider = (entry.top_provider ?? {}) as Record<string, unknown>;
+		const pricing = entry.pricing as Record<string, unknown> | undefined;
+		return [
+			{
+				...model,
+				contextWindow: topProvider.context_length || entry.context_length || model.contextWindow,
+				maxTokens: topProvider.max_completion_tokens || model.maxTokens,
+				cost: pricing ? openRouterCost(pricing) : model.cost,
+			},
+		];
+	});
+}
 
 function credentialKey(context: RefreshModelsContext): string | undefined {
 	const credential = context.credential;
