@@ -1,8 +1,9 @@
 /**
  * Tool guard: before each tool call runs, ask a decision model whether the call
- * would exfiltrate personal data, disclose a secret, or destroy user data
- * outside the project, as the global AGENTS.md file defines. A flagged call
- * opens an approval window.
+ * would exfiltrate personal data, write or output a secret, or destroy user
+ * data outside the project, as the global AGENTS.md file defines. A flagged
+ * call gets a second review that includes the session transcript. Only a call
+ * that both stages flag opens an approval window.
  *
  * The guard fails open. When the classifier is missing, fails, or times out,
  * or when the session cannot show the window, the call runs and one warning is
@@ -30,12 +31,17 @@ import {
 } from "@earendil-works/pi-tui";
 import { AGENT_DIR, loadConfig, type ToolGuardConfig } from "./config.js";
 import {
+	clipTranscript,
 	clampThreshold,
 	formatToolInput,
 	readsPolicyViolation,
 	TOOL_GUARD_CRITERIA,
 	TOOL_GUARD_QUESTION,
+	TOOL_GUARD_TRANSCRIPT_CRITERIA,
+	TOOL_GUARD_TRANSCRIPT_QUESTION,
 	toolGuardState,
+	toolGuardTranscriptState,
+	type TranscriptLine,
 } from "./tool-gate.js";
 import { nextOffset, scrollIndicator, viewportBudget, visibleWindow, wheelDelta } from "./viewport.js";
 
@@ -91,13 +97,13 @@ export function clearPolicyCache(): void {
 	policyCache = undefined;
 }
 
-/** Ask the classifier for the probability that the call breaks the policy. */
-export async function judgeToolCall(
+/** Read the classifier answers and return the violation probability. */
+async function askClassifier(
 	ctx: ExtensionContext,
-	policy: string,
-	toolName: string,
-	input: unknown,
 	config: ToolGuardConfig,
+	state: object,
+	question: string,
+	criteria: { true: string; false: string },
 ): Promise<number | undefined> {
 	const model = ctx.modelRegistry.findOfType("classifier", config.provider, config.model);
 	if (!model) return undefined;
@@ -107,12 +113,12 @@ export async function judgeToolCall(
 		const result = await ctx.modelRegistry.classify(
 			model,
 			{
-				state: toolGuardState(policy, toolName, input),
+				state: state as never,
 				questions: {
 					policy_violation: {
 						type: "bool",
-						instructions: TOOL_GUARD_QUESTION,
-						criteria: TOOL_GUARD_CRITERIA,
+						instructions: question,
+						criteria,
 					},
 				},
 			},
@@ -125,6 +131,100 @@ export async function judgeToolCall(
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+/** Ask the classifier for the probability that the call breaks the policy. */
+export async function judgeToolCall(
+	ctx: ExtensionContext,
+	policy: string,
+	toolName: string,
+	input: unknown,
+	config: ToolGuardConfig,
+): Promise<number | undefined> {
+	return askClassifier(
+		ctx,
+		config,
+		toolGuardState(policy, toolName, input),
+		TOOL_GUARD_QUESTION,
+		TOOL_GUARD_CRITERIA,
+	);
+}
+
+/** Ask the classifier whether the call and its transcript commit a violation. */
+export async function reviewToolCall(
+	ctx: ExtensionContext,
+	policy: string,
+	toolName: string,
+	input: unknown,
+	transcript: string,
+	config: ToolGuardConfig,
+): Promise<number | undefined> {
+	return askClassifier(
+		ctx,
+		config,
+		toolGuardTranscriptState(policy, toolName, input, transcript),
+		TOOL_GUARD_TRANSCRIPT_QUESTION,
+		TOOL_GUARD_TRANSCRIPT_CRITERIA,
+	);
+}
+
+/** Read the session text without thinking blocks and tool outputs. */
+export function readTranscript(ctx: ExtensionContext, current: TranscriptLine): TranscriptLine[] {
+	const lines: TranscriptLine[] = [];
+	let manager: ExtensionContext["sessionManager"] | undefined;
+	try {
+		manager = ctx.sessionManager;
+	} catch {
+		manager = undefined;
+	}
+	if (manager) {
+		for (const entry of manager.getBranch()) {
+			if (entry.type !== "message") continue;
+			const message = entry.message as unknown as {
+				role?: string;
+				content?: unknown;
+			};
+			if (message.role === "user") {
+				const text = readTextBlocks(message.content, ["text"]);
+				if (text) lines.push({ role: "user", text });
+			} else if (message.role === "assistant") {
+				const text = readAssistantText(message.content);
+				if (text) lines.push({ role: "assistant", text });
+			}
+		}
+	}
+	lines.push(current);
+	return lines;
+}
+
+/** Join the text blocks of one message and skip every other block type. */
+function readTextBlocks(content: unknown, kinds: readonly string[]): string {
+	if (typeof content === "string") return content.trim();
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content) {
+		if (!block || typeof block !== "object") continue;
+		const item = block as { type?: unknown; text?: unknown };
+		if (typeof item.type !== "string" || !kinds.includes(item.type)) continue;
+		if (typeof item.text === "string" && item.text.trim()) parts.push(item.text.trim());
+	}
+	return parts.join("\n\n");
+}
+
+/** Join the assistant text and tool calls, and skip thinking blocks. */
+function readAssistantText(content: unknown): string {
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content) {
+		if (!block || typeof block !== "object") continue;
+		const item = block as { type?: unknown; text?: unknown; name?: unknown; arguments?: unknown };
+		if (item.type === "text" && typeof item.text === "string" && item.text.trim()) {
+			parts.push(item.text.trim());
+		} else if (item.type === "toolCall" && typeof item.name === "string") {
+			parts.push(`${item.name} ${formatToolInput(item.arguments)}`);
+		}
+	}
+	return parts.join("\n\n");
 }
 
 /** Approval window: the flagged tool call and the two actions. */
@@ -329,12 +429,36 @@ export default function registerToolGuard(pi: ExtensionAPI): void {
 		}
 
 		if (probability < clampThreshold(config.toolGuard.threshold)) return;
+
+		// The first check flagged the call. Review it against the transcript before the window opens.
+		const transcript = clipTranscript(
+			readTranscript(ctx, {
+				role: "assistant",
+				text: `${event.toolName} ${formatToolInput(event.input)}`,
+			}),
+		);
+		const reviewed = await reviewToolCall(
+			ctx,
+			policy,
+				event.toolName,
+			event.input,
+			transcript,
+			config.toolGuard,
+		);
+		if (reviewed === undefined) return;
+		if (reviewed < clampThreshold(config.toolGuard.threshold)) return;
+
 		if (ctx.mode !== "tui" || !ctx.ui?.custom) {
 			warnOnce(ctx, `Tool guard cannot show the approval window for ${event.toolName}. The call is allowed.`);
 			return;
 		}
 
-		const decision = await askUser(ctx, event.toolName, sanitizeText(formatToolInput(event.input)).text, probability);
+		const decision = await askUser(
+			ctx,
+			event.toolName,
+			sanitizeText(formatToolInput(event.input)).text,
+			reviewed,
+		);
 		if (decision === "accept") return;
 
 		// Stop the run. Queued messages return to the editor.

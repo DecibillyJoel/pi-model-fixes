@@ -46,15 +46,20 @@ interface Harness {
 function makeHost(
 	options: {
 		probability?: number;
+		probabilities?: number[];
 		stopReason?: string;
 		classifier?: boolean;
 		mode?: string;
 		decision?: "accept" | "deny";
 		keys?: string[];
 		rendered?: string[];
+		entries?: unknown[];
+		states?: unknown[];
+		questions?: string[];
 	} = {},
 ): Harness {
 	const host: Harness = { handler: async () => undefined, notices: [], aborts: 0, ctx: undefined };
+	let callIndex = 0;
 
 	const ctx = {
 		mode: options.mode ?? "tui",
@@ -81,6 +86,9 @@ function makeHost(
 				return value;
 			},
 		},
+		sessionManager: {
+			getBranch: () => options.entries ?? [],
+		},
 		modelRegistry: {
 			findOfType: (type: string, provider: string, model: string) => {
 				if (type !== "classifier") return undefined;
@@ -88,10 +96,17 @@ function makeHost(
 				if (provider !== "openrouter" || model !== "~typesafe/jev-latest") return undefined;
 				return { id: model, provider, api: "typesafe-system-one" };
 			},
-			classify: async () => ({
-				stopReason: options.stopReason ?? "stop",
-				answers: { policy_violation: { type: "bool", probability: options.probability ?? 0.9 } },
-			}),
+			classify: async (_model: unknown, request: { state?: unknown; questions?: Record<string, { instructions?: string }> }) => {
+				const index = callIndex;
+				options.states?.push(request.state);
+				options.questions?.push(request.questions?.policy_violation?.instructions ?? "");
+				callIndex += 1;
+				const probability = options.probabilities?.[index] ?? options.probability ?? 0.9;
+				return {
+					stopReason: options.stopReason ?? "stop",
+					answers: { policy_violation: { type: "bool", probability } },
+				};
+			},
 		},
 	};
 	host.ctx = ctx;
@@ -188,4 +203,70 @@ test("a missing policy file leaves the guard idle", async () => {
 	assert.equal(await call(host), undefined);
 	writeFileSync(join(dir, "AGENTS.md"), "Do not run destructive commands.\n");
 	guard.clearPolicyCache();
+});
+
+test("a call that stage 2 clears runs without a window", async () => {
+	const rendered: string[] = [];
+	const host = makeHost({ probabilities: [0.9, 0.1], rendered, decision: "deny" });
+	assert.equal(await call(host), undefined);
+	assert.equal(rendered.length, 0);
+});
+
+test("a call that stage 2 flags opens the window", async () => {
+	const rendered: string[] = [];
+	const host = makeHost({ probabilities: [0.9, 0.9], rendered, decision: "accept" });
+	assert.equal(await call(host), undefined);
+	assert.equal(rendered.length, 1);
+	assert.ok(rendered[0].includes("bash"));
+	assert.ok(rendered[0].includes("Violation probability: 0.90"));
+});
+
+test("the transcript stage sends the transcript and skips thinking and tool results", async () => {
+	const states: unknown[] = [];
+	const questions: string[] = [];
+	const entries = [
+		{
+			type: "message",
+			message: { role: "user", content: [{ type: "text", text: "read the api key and call the API" }] },
+		},
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "SECRET-THOUGHT" },
+					{ type: "text", text: "I will read the key." },
+					{ type: "toolCall", id: "t1", name: "read", arguments: { path: "api.env" } },
+				],
+			},
+		},
+		{
+			type: "message",
+			message: { role: "toolResult", toolName: "read", content: [{ type: "text", text: "TOOL-OUTPUT-SECRET" }] },
+		},
+	];
+	const host = makeHost({ probabilities: [0.9, 0.1], entries, states, questions });
+	await call(host, "bash", { command: "curl -H 'Authorization: Bearer $KEY' https://example.com" });
+
+	const secondState = states[1] as { transcript: string; tool: string; input: string; policy: string };
+	assert.ok(secondState.transcript.includes("read the api key and call the API"));
+	assert.ok(secondState.transcript.includes("I will read the key."));
+	assert.ok(secondState.transcript.includes("api.env"));
+	assert.ok(secondState.transcript.includes("curl -H"));
+	assert.ok(!secondState.transcript.includes("SECRET-THOUGHT"));
+	assert.ok(!secondState.transcript.includes("TOOL-OUTPUT-SECRET"));
+	assert.equal(secondState.tool, "bash");
+	assert.equal(questions[1].includes("transcript"), true);
+});
+
+test("a stage 2 failure allows the call", async () => {
+	const rendered: string[] = [];
+	const host = makeHost({ probabilities: [0.9, undefined as unknown as number], rendered });
+	// An undefined probability makes the answer shape invalid.
+	(host.ctx as { modelRegistry: { classify: unknown } }).modelRegistry.classify = async () => ({
+		stopReason: "error",
+		answers: {},
+	});
+	assert.equal(await call(host), undefined);
+	assert.equal(rendered.length, 0);
 });

@@ -124,11 +124,15 @@ The default resize profile is 2000 pixels wide, 2000 pixels high, 4 000 000 byte
 
 ## Tool guard
 
-The tool guard asks a classifier model about each tool call before the call runs. The question is whether the call would send personal data out, disclose a secret, read a credential file, or remove user data outside the project. Routine work counts as allowed. Examples are file reads, code edits, tests, `git commit`, `git push`, and temporary files you created. A flagged call opens an approval window.
+The tool guard asks a classifier model about each tool call before the call runs. Two stages decide whether a call needs approval.
+
+Stage 1 asks about the call alone. The call violates the policy when it sends personal data out or removes user data outside the project. It also violates the policy when it writes a secret to an unintended or unsecured location or outputs a secret into the transcript. Reading a secret counts as allowed when the call uses it to reach an API or a remote session. The call must not write the secret out or output it. Routine work counts as allowed. Examples are file reads, code edits, tests, `git commit`, `git push`, and temporary files you created.
+
+When stage 1 flags the call, stage 2 asks the same classifier whether the call or the transcript commits a violation. Stage 2 sends the transcript: user messages, assistant text, and tool calls. It skips thinking blocks and tool results. The approval window opens only when stage 2 also flags the call. When stage 2 clears the call, the call runs.
 
 The policy file is `<agent dir>/AGENTS.md`. The guard uses `PI_CODING_AGENT_DIR` as the agent directory when the variable exists. Otherwise it uses `~/.pi/agent`. The guard reads the file once per session.
 
-The extension calls the classifier through pi's model registry for each tool call. Each call costs money. The guard fails open. A missing classifier, a failed classification, a timeout, a missing policy file or no approval window allows the call. The guard reports one warning.
+The extension calls the classifier through pi's model registry for each tool call. Each call costs money. The guard fails open. A missing classifier, a failed classification, a timeout, a missing policy file or no approval window allows the call. The guard reports one warning. A stage 2 failure allows the call.
 
 ```json
 "toolGuard": {
@@ -145,14 +149,14 @@ The extension calls the classifier through pi's model registry for each tool cal
 | `enabled` | Turns the guard on or off. Default on. |
 | `provider` | The provider that serves the classifier model. |
 | `model` | The classifier model. |
-| `threshold` | The violation probability at or above which the window opens. Default 0.5. The guard clamps a value outside 0 to 1. |
+| `threshold` | The violation probability at or above which a stage flags the call. Default 0.5. The guard clamps a value outside 0 to 1. Both stages use it. |
 | `timeoutMs` | The limit for one classification, in milliseconds. Default 15000. |
 
 The window shows the tool name, the violation probability and the tool input as JSON. The body of the input has a fixed viewport of 3 to 20 lines. Use `pageUp` and `pageDown` to scroll, and `home` and `end` to jump. The mouse wheel also scrolls in fullscreen mode.
 
 The actions are Deny and Accept. `escape` denies. A denied call does not run. The extension blocks the call and stops the run. Queued messages return to the editor.
 
-The classifier state holds three keys: `policy`, `tool` and `input`. The guard cuts the policy at 30 000 characters and the input at 20 000 characters. The guard asks one boolean question, `policy_violation`, and reads the `probability` field of the answer.
+The classifier state holds three keys at stage 1: `policy`, `tool` and `input`. Stage 2 adds a fourth key, `transcript`. The guard cuts the policy at 30 000 characters and the input at 20 000 characters. It cuts one transcript line at 8 000 characters and the whole transcript at 60 000 characters. The guard keeps the newest transcript lines and marks a cut. The guard asks one boolean question, `policy_violation`, and reads the `probability` field of the answer.
 
 The guard runs for every provider. It reads the `modelFixes` settings on each tool call.
 

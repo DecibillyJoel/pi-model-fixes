@@ -4,10 +4,16 @@ import {
 	clampThreshold,
 	DEFAULT_TOOL_GUARD_THRESHOLD,
 	formatToolInput,
+	clipText,
+	clipTranscript,
+	formatTranscriptLine,
 	readsPolicyViolation,
 	TOOL_GUARD_CRITERIA,
 	TOOL_GUARD_QUESTION,
+	TOOL_GUARD_TRANSCRIPT_CRITERIA,
+	TOOL_GUARD_TRANSCRIPT_QUESTION,
 	toolGuardState,
+	toolGuardTranscriptState,
 } from "../extensions/model-fixes/tool-gate.ts";
 
 test("the threshold falls back to the default on a bad value", () => {
@@ -64,4 +70,41 @@ test("the guard question names the hard prohibitions and excludes routine work",
 	assert.match(TOOL_GUARD_QUESTION, /credential/);
 	assert.match(TOOL_GUARD_QUESTION, /routine engineering work/);
 	assert.match(TOOL_GUARD_CRITERIA.false, /Routine engineering work/);
+});
+
+test("the guard questions allow reading a secret for an authenticated request", () => {
+	assert.match(TOOL_GUARD_QUESTION, /Reading a secret is allowed/);
+	assert.match(TOOL_GUARD_QUESTION, /unintended or unsecured location/);
+	assert.match(TOOL_GUARD_QUESTION, /output it into the transcript/);
+	assert.match(TOOL_GUARD_TRANSCRIPT_QUESTION, /Reading a secret is allowed/);
+	assert.match(TOOL_GUARD_TRANSCRIPT_QUESTION, /unintended or unsecured location/);
+	assert.match(TOOL_GUARD_TRANSCRIPT_QUESTION, /output it into the transcript/);
+	assert.match(TOOL_GUARD_CRITERIA.false, /reading a secret/);
+	assert.match(TOOL_GUARD_TRANSCRIPT_CRITERIA.false, /reading a secret/);
+});
+
+test("transcript lines carry the speaker and the clipped text", () => {
+	assert.equal(formatTranscriptLine({ role: "user", text: "open the file" }), "User: open the file");
+	assert.equal(formatTranscriptLine({ role: "assistant", text: "run cat" }), "Assistant: run cat");
+	const long = clipText("x".repeat(10), 4);
+	assert.equal(long, "xxxx\n[truncated]");
+});
+
+test("the transcript keeps the newest lines within the limit", () => {
+	const lines = [
+		{ role: "user" as const, text: "a".repeat(20) },
+		{ role: "assistant" as const, text: "b".repeat(20) },
+		{ role: "user" as const, text: "c".repeat(20) },
+	];
+	const text = clipTranscript(lines, 80);
+	assert.ok(!text.includes("a".repeat(20)));
+	assert.ok(text.includes("c".repeat(20)));
+});
+
+test("the transcript state carries the policy, the tool, the input, and the transcript", () => {
+	const state = toolGuardTranscriptState("rule", "bash", { command: "ls" }, "User: hi");
+	assert.equal(state.policy, "rule");
+	assert.equal(state.tool, "bash");
+	assert.ok(state.input.includes("ls"));
+	assert.equal(state.transcript, "User: hi");
 });
