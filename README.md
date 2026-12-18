@@ -87,7 +87,7 @@ A prompt key with an empty string or a missing key uses the built-in text. The s
 
 ## Classifier discovery
 
-The classifier settings start empty. On each session start, the extension looks for a classifier model through pi's model registry. The search runs for each guard that is on.
+The classifier settings start empty. On each session start, the extension looks for a classifier model through pi's model registry. The search runs for each guard that is on. The extension waits for the provider extensions to load their models. It repeats the check up to 8 times, with a 500 ms pause, while the configured classifier stays missing. The search starts after the wait.
 
 The search takes these steps, in order:
 

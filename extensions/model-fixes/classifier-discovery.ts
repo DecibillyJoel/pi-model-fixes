@@ -118,6 +118,29 @@ function guardViews(config: ModelFixesConfig): GuardView[] {
 	];
 }
 
+/** Attempts to wait for provider extensions to expose their models. */
+const DISCOVERY_ATTEMPTS = 8;
+const DISCOVERY_DELAY_MS = 500;
+
+/** Resolve the configured classifier, retrying while provider extensions load. */
+async function missingGuards(ctx: ExtensionContext, guards: GuardView[]): Promise<GuardView[]> {
+	let missing = unresolved(ctx, guards);
+	for (let attempt = 1; missing.length > 0 && attempt < DISCOVERY_ATTEMPTS; attempt += 1) {
+		await new Promise((resolve) => setTimeout(resolve, DISCOVERY_DELAY_MS));
+		missing = unresolved(ctx, guards);
+	}
+	return missing;
+}
+
+function unresolved(ctx: ExtensionContext, guards: GuardView[]): GuardView[] {
+	return guards.filter(
+		(guard) =>
+			guard.provider === "" ||
+			guard.model === "" ||
+			ctx.modelRegistry.findOfType("classifier", guard.provider, guard.model) === undefined,
+	);
+}
+
 /** Fill every enabled guard that names no model or an unavailable model. */
 export async function discoverClassifiers(ctx: ExtensionContext): Promise<void> {
 	clearClassifierOverrides();
@@ -125,12 +148,7 @@ export async function discoverClassifiers(ctx: ExtensionContext): Promise<void> 
 	const guards = guardViews(config).filter((guard) => guard.enabled);
 	if (guards.length === 0) return;
 
-	const missing = guards.filter(
-		(guard) =>
-			guard.provider === "" ||
-			guard.model === "" ||
-			ctx.modelRegistry.findOfType("classifier", guard.provider, guard.model) === undefined,
-	);
+	const missing = await missingGuards(ctx, guards);
 	if (missing.length === 0) return;
 
 	const picked = pickClassifier(await listCandidates(ctx));

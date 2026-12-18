@@ -171,3 +171,34 @@ test("a disabled guard is left alone", async () => {
 	await host.start({}, host.ctx);
 	assert.equal(host.notices.length, 0);
 });
+
+test("discovery waits while provider extensions are still loading", async () => {
+	resetSettings({
+		modelFixes: {
+			stopGuard: { provider: "openrouter", model: "~google/gemini-decision-latest" },
+			toolGuard: { provider: "openrouter", model: "~google/gemini-decision-latest" },
+		},
+	});
+	let ready = false;
+	setTimeout(() => {
+		ready = true;
+	}, 300);
+	const notices: string[] = [];
+	const model = { provider: "openrouter", id: "~google/gemini-decision-latest" };
+	const ctx = {
+		mode: "print",
+		hasUI: false,
+		ui: { notify: (text: string) => notices.push(text) },
+		modelRegistry: {
+			findOfType: (type: string, provider: string, id: string) =>
+				ready && type === "classifier" && provider === model.provider && id === model.id
+					? { ...model, api: "typesafe-system-one" }
+					: undefined,
+			getAvailableOfType: async (type: string) => (ready && type === "classifier" ? [model] : []),
+			getModelsOfType: (type: string) => (ready && type === "classifier" ? [model] : []),
+		},
+	};
+	const host = makeHost({ available: AVAILABLE });
+	await host.start({}, ctx);
+	assert.equal(notices.length, 0);
+});
