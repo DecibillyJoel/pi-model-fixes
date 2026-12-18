@@ -234,6 +234,7 @@ export async function discoverClassifiers(ctx: ExtensionContext, signal?: AbortS
 	try {
 		next = await loadStoredConfig();
 	} catch (error) {
+		if (aborted()) return;
 		for (const update of updates) {
 			setClassifierOverride(update.key, update.provider, update.model, session);
 		}
@@ -261,6 +262,7 @@ export async function discoverClassifiers(ctx: ExtensionContext, signal?: AbortS
 	}
 	try {
 		await saveConfig(next);
+		if (aborted()) return;
 		for (const update of applicable) {
 			ctx.ui.notify(
 				`${update.label} classifier was empty. Set it to ${update.provider}/${update.model}.`,
@@ -268,6 +270,7 @@ export async function discoverClassifiers(ctx: ExtensionContext, signal?: AbortS
 			);
 		}
 	} catch (error) {
+		if (aborted()) return;
 		for (const update of applicable) {
 			setClassifierOverride(update.key, update.provider, update.model, session);
 		}

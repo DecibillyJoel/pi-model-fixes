@@ -299,6 +299,8 @@ async function editStopGuard(
 			} else {
 				current = previous;
 			}
+		} else if (clearOverride) {
+			clearClassifierOverride("stopGuard", sessionKey(ctx));
 		}
 	}
 }
@@ -411,6 +413,8 @@ async function editToolGuard(
 			} else {
 				current = previous;
 			}
+		} else if (clearOverride) {
+			clearClassifierOverride("toolGuard", sessionKey(ctx));
 		}
 	}
 }

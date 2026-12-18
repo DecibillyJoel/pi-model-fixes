@@ -438,3 +438,55 @@ test("a failed discovery save uses a session override instead of claiming a save
 		config.clearClassifierOverrides();
 	}
 });
+
+function abortAfterChecks(count: number): AbortSignal {
+	let checks = 0;
+	return {
+		get aborted() {
+			checks += 1;
+			return checks >= count;
+		},
+	} as AbortSignal;
+}
+
+test("discovery does not notify after an abort during the save", async () => {
+	resetSettings();
+	const notices: string[] = [];
+	const ctx = {
+		mode: "print",
+		hasUI: false,
+		ui: { notify: (text: string) => notices.push(text) },
+		modelRegistry: {
+			findOfType: () => undefined,
+			getAvailableOfType: async () => AVAILABLE,
+			getModelsOfType: () => AVAILABLE,
+		},
+	};
+	await discovery.discoverClassifiers(ctx as never, abortAfterChecks(8));
+	assert.equal(notices.length, 0);
+});
+
+test("discovery does not leak an override when the session aborts during a failed save", async () => {
+	resetSettings("{ not json");
+	config.clearClassifierOverrides();
+	const notices: string[] = [];
+	const ctx = {
+		mode: "print",
+		hasUI: false,
+		ui: { notify: (text: string) => notices.push(text) },
+		modelRegistry: {
+			findOfType: () => undefined,
+			getAvailableOfType: async () => AVAILABLE,
+			getModelsOfType: () => AVAILABLE,
+		},
+	};
+	try {
+		await discovery.discoverClassifiers(ctx as never, abortAfterChecks(8));
+		assert.equal(notices.length, 0);
+		const loaded = await config.loadConfig();
+		assert.equal(loaded.stopGuard.provider, "");
+		assert.equal(loaded.toolGuard.provider, "");
+	} finally {
+		config.clearClassifierOverrides();
+	}
+});

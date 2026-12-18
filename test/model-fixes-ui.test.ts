@@ -300,6 +300,47 @@ test("saving a picked model clears the session override for that guard", async (
 	}
 });
 
+test("reselecting the stored model clears the session override", async () => {
+	resetSettings({
+		modelFixes: {
+			stopGuard: { provider: "openrouter", model: "configured-model" },
+			toolGuard: { provider: "openrouter", model: "configured-model" },
+		},
+	});
+	config.clearClassifierOverrides();
+	config.setClassifierOverride("stopGuard", "openrouter", "~typesafe/jev-latest");
+	config.setClassifierOverride("toolGuard", "openrouter", "~typesafe/jev-latest");
+	try {
+		const ctx = makeCtx(
+			[
+				"Stop guard",
+				"Model: openrouter/configured-model",
+				"openrouter/configured-model",
+				"Back",
+				"Tool guard",
+				"Model: openrouter/configured-model",
+				"openrouter/configured-model",
+				"Back",
+				"Done",
+			],
+			[],
+			[],
+			[],
+			[],
+			[
+				{ provider: "openrouter", id: "~typesafe/jev-latest" },
+				{ provider: "openrouter", id: "configured-model" },
+			],
+		);
+		await ui.runModelFixesCommand(ctx as never);
+		const loaded = await config.loadConfig();
+		assert.equal(loaded.stopGuard.model, "configured-model");
+		assert.equal(loaded.toolGuard.model, "configured-model");
+	} finally {
+		config.clearClassifierOverrides();
+	}
+});
+
 test("the non-TUI path prints a summary and saves nothing", async () => {
 	resetSettings();
 	const notices: string[] = [];
