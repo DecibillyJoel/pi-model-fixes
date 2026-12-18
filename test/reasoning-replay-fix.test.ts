@@ -47,3 +47,32 @@ test("a non-JSON signature is left alone", () => {
 test("a turn without a signature is not replayable", () => {
 	assert.equal(hasReplayableReasoning(turn(undefined)), false);
 });
+
+test("a completions reasoning.text array is replayable", () => {
+	const signature = JSON.stringify([
+		{ type: "reasoning.text", text: "Check the file.", format: "unknown", index: 0 },
+	]);
+	assert.equal(hasReplayableReasoning(turn(signature)), true);
+});
+
+test("a completions array with empty reasoning.text is not replayable", () => {
+	const signature = JSON.stringify([{ type: "reasoning.text", text: "   " }]);
+	assert.equal(hasReplayableReasoning(turn(signature)), false);
+});
+
+test("a completions encrypted-only array is not replayable", () => {
+	const signature = JSON.stringify([{ type: "reasoning.encrypted", data: "abc" }]);
+	assert.equal(hasReplayableReasoning(turn(signature)), false);
+});
+
+test("a completions summary-only array is not replayable", () => {
+	const signature = JSON.stringify([
+		{ type: "reasoning.summary", summary: "Check the file." },
+		{ type: "reasoning.encrypted", data: "abc" },
+	]);
+	assert.equal(hasReplayableReasoning(turn(signature)), false);
+});
+
+test("an empty array signature is not replayable", () => {
+	assert.equal(hasReplayableReasoning(turn(JSON.stringify([]))), false);
+});

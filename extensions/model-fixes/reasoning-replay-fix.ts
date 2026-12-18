@@ -98,9 +98,11 @@ function isReasoningModelTurn(ctx: ExtensionContext, msg: AnyMessage): boolean {
  * Whether the turn carries a reasoning item the gateway accepts. A signed
  * `thinking` block is only replayable when its `thinkingSignature` parses to a
  * Responses reasoning item with non-empty `content[].reasoning_text` — the
- * gateway rejects summary-only and encrypted-only items. A non-JSON signature
- * (for example an Anthropic signature) is outside this fix's scope and is left
- * alone rather than misclassified.
+ * gateway rejects summary-only and encrypted-only items. The completions API
+ * stores the same information as an array of `reasoning.text` entries, so an
+ * array with a non-empty `reasoning.text` text is replayable too. A non-JSON
+ * signature (for example an Anthropic signature) is outside this fix's scope
+ * and is left alone rather than misclassified.
  */
 export function hasReplayableReasoning(msg: AnyMessage): boolean {
 	if (!isAssistantMessage(msg)) return false;
@@ -113,6 +115,12 @@ export function hasReplayableReasoning(msg: AnyMessage): boolean {
 			return true;
 		}
 		if (typeof parsed !== "object" || parsed === null) return false;
+		if (Array.isArray(parsed)) {
+			return parsed.some((entry) => {
+				const item = entry as { type?: unknown; text?: unknown };
+				return item?.type === "reasoning.text" && typeof item.text === "string" && item.text.trim().length > 0;
+			});
+		}
 		const item = parsed as { type?: unknown; content?: unknown };
 		if (item.type !== "reasoning") return false;
 		const content = Array.isArray(item.content) ? item.content : [];
