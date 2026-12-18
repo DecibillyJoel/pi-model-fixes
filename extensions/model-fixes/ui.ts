@@ -187,18 +187,17 @@ async function editStopGuard(
 	ctx: ExtensionCommandContext,
 	config: ModelFixesConfig,
 ): Promise<ModelFixesConfig> {
-	const guard: StopGuardConfig = config.stopGuard;
+	let current: StopGuardConfig = config.stopGuard;
 	const rows = (): ListRow[] => [
-		{ value: "enabled", label: `Enabled: ${onOff(guard.enabled)}` },
-		{ value: "model", label: `Model: ${modelLabel(guard.provider, guard.model)}` },
-		{ value: "max", label: `Max continuations: ${guard.maxContinuations}` },
-		{ value: "question", label: `Question: ${clip(guard.question)}` },
-		{ value: "criteria", label: `Criteria: true ${clip(guard.criteria.true, 24)} | false ${clip(guard.criteria.false, 24)}` },
-		{ value: "nudge", label: `Nudge: ${clip(guard.nudge)}` },
-		{ value: "guideline", label: `Guideline: ${clip(guard.guideline)}` },
+		{ value: "enabled", label: `Enabled: ${onOff(current.enabled)}` },
+		{ value: "model", label: `Model: ${modelLabel(current.provider, current.model)}` },
+		{ value: "max", label: `Max continuations: ${current.maxContinuations}` },
+		{ value: "question", label: `Question: ${clip(current.question)}` },
+		{ value: "criteria", label: `Criteria: true ${clip(current.criteria.true, 24)} | false ${clip(current.criteria.false, 24)}` },
+		{ value: "nudge", label: `Nudge: ${clip(current.nudge)}` },
+		{ value: "guideline", label: `Guideline: ${clip(current.guideline)}` },
 		{ value: "back", label: "Back" },
 	];
-	let current = guard;
 	while (true) {
 		const choice = await selectRow(ctx, "Stop guard", rows());
 		if (choice === undefined || choice === "back") return { ...config, stopGuard: current };
@@ -239,27 +238,26 @@ async function editToolGuard(
 	ctx: ExtensionCommandContext,
 	config: ModelFixesConfig,
 ): Promise<ModelFixesConfig> {
-	const guard: ToolGuardConfig = config.toolGuard;
+	let current: ToolGuardConfig = config.toolGuard;
 	const rows = (): ListRow[] => [
-		{ value: "enabled", label: `Enabled: ${onOff(guard.enabled)}` },
-		{ value: "model", label: `Model: ${modelLabel(guard.provider, guard.model)}` },
-		{ value: "threshold", label: `Threshold: ${guard.threshold}` },
-		{ value: "timeout", label: `Timeout: ${guard.timeoutMs} ms` },
-		{ value: "question", label: `Question: ${clip(guard.question)}` },
-		{ value: "criteria", label: `Criteria: true ${clip(guard.criteria.true, 24)} | false ${clip(guard.criteria.false, 24)}` },
-		{ value: "transcript-question", label: `Transcript question: ${clip(guard.transcriptQuestion)}` },
+		{ value: "enabled", label: `Enabled: ${onOff(current.enabled)}` },
+		{ value: "model", label: `Model: ${modelLabel(current.provider, current.model)}` },
+		{ value: "threshold", label: `Threshold: ${current.threshold}` },
+		{ value: "timeout", label: `Timeout: ${current.timeoutMs} ms` },
+		{ value: "question", label: `Question: ${clip(current.question)}` },
+		{ value: "criteria", label: `Criteria: true ${clip(current.criteria.true, 24)} | false ${clip(current.criteria.false, 24)}` },
+		{ value: "transcript-question", label: `Transcript question: ${clip(current.transcriptQuestion)}` },
 		{
 			value: "transcript-criteria",
-			label: `Transcript criteria: true ${clip(guard.transcriptCriteria.true, 24)} | false ${clip(guard.transcriptCriteria.false, 24)}`,
+			label: `Transcript criteria: true ${clip(current.transcriptCriteria.true, 24)} | false ${clip(current.transcriptCriteria.false, 24)}`,
 		},
-		{ value: "stage1-failure", label: `Stage 1 failure: ${guard.stage1Failure}` },
-		{ value: "stage2-failure", label: `Stage 2 failure: ${guard.stage2Failure}` },
-		{ value: "headed-flag", label: `Headed flag: ${guard.headedFlag}` },
-		{ value: "headless-failure", label: `Headless failure: ${guard.headlessFailure}` },
-		{ value: "headless-flag", label: `Headless flag: ${guard.headlessFlag}` },
+		{ value: "stage1-failure", label: `Stage 1 failure: ${current.stage1Failure}` },
+		{ value: "stage2-failure", label: `Stage 2 failure: ${current.stage2Failure}` },
+		{ value: "headed-flag", label: `Headed flag: ${current.headedFlag}` },
+		{ value: "headless-failure", label: `Headless failure: ${current.headlessFailure}` },
+		{ value: "headless-flag", label: `Headless flag: ${current.headlessFlag}` },
 		{ value: "back", label: "Back" },
 	];
-	let current = guard;
 	while (true) {
 		const choice = await selectRow(ctx, "Tool guard", rows());
 		if (choice === undefined || choice === "back") return { ...config, toolGuard: current };
@@ -324,13 +322,12 @@ async function editImageGuard(
 	ctx: ExtensionCommandContext,
 	config: ModelFixesConfig,
 ): Promise<ModelFixesConfig> {
-	const guard: ImageGuardConfig = config.imageGuard;
+	let current: ImageGuardConfig = config.imageGuard;
 	const rows = (): ListRow[] => [
-		{ value: "enabled", label: `Enabled: ${onOff(guard.enabled)}` },
-		{ value: "bytes", label: `Max request bytes: ${guard.maxRequestBytes}` },
+		{ value: "enabled", label: `Enabled: ${onOff(current.enabled)}` },
+		{ value: "bytes", label: `Max request bytes: ${current.maxRequestBytes}` },
 		{ value: "back", label: "Back" },
 	];
-	let current = guard;
 	while (true) {
 		const choice = await selectRow(ctx, "Image guard", rows());
 		if (choice === undefined || choice === "back") return { ...config, imageGuard: current };

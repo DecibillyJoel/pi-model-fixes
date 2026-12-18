@@ -218,3 +218,19 @@ test("the row list filters items as you type", async () => {
 	);
 	assert.equal(list.filterItems(items, "").length, 3);
 });
+
+test("the guard rows show the new model after the picker returns", async () => {
+	resetSettings();
+	const offered: string[][] = [];
+	const ctx = makeCtx(
+		["Stop guard", "Model: (not set)", "openrouter/typesafe/jev-1.14", "Enabled", "off", "Back", "Done"],
+		[],
+		[],
+		offered,
+	);
+	await ui.runModelFixesCommand(ctx as never);
+	assert.ok(
+		offered.some((options) => options.includes("Model: openrouter/typesafe/jev-1.14")),
+		"the row list shows the model that the picker returned",
+	);
+});
