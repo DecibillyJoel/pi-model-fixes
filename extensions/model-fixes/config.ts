@@ -2,11 +2,26 @@
  * Settings and limits for the model-fix guards. This is the leaf module: it
  * imports no other module here.
  */
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { DEFAULT_MAX_CONTINUATIONS, clampContinuationLimit } from "./stop-gate.js";
-import { DEFAULT_TOOL_GUARD_THRESHOLD, DEFAULT_TOOL_GUARD_TIMEOUT_MS, clampThreshold } from "./tool-gate.js";
+import { dirname, join } from "node:path";
+import {
+	DEFAULT_MAX_CONTINUATIONS,
+	clampContinuationLimit,
+	STOP_GUARD_CRITERIA,
+	STOP_GUARD_GUIDELINE,
+	STOP_GUARD_NUDGE,
+	STOP_GUARD_QUESTION,
+} from "./stop-gate.js";
+import {
+	DEFAULT_TOOL_GUARD_THRESHOLD,
+	DEFAULT_TOOL_GUARD_TIMEOUT_MS,
+	TOOL_GUARD_CRITERIA,
+	TOOL_GUARD_QUESTION,
+	TOOL_GUARD_TRANSCRIPT_CRITERIA,
+	TOOL_GUARD_TRANSCRIPT_QUESTION,
+	clampThreshold,
+} from "./tool-gate.js";
 
 /** The pi agent directory. PI_CODING_AGENT_DIR wins, as it does in pi itself. */
 export const AGENT_DIR = process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent");
@@ -33,12 +48,22 @@ export const MIN_IMAGE_BUDGET_BYTES = 150_000;
 /** Do not resize an image that is already at or below its share of the budget. */
 export const PER_IMAGE_FLOOR_BYTES = 20_000;
 
-/** Provider and model the stop guard asks. */
+/** The two criteria strings that go with a yes-or-no classifier question. */
+export interface ClassifierCriteria {
+	true: string;
+	false: string;
+}
+
+/** Provider and model the stop guard asks, and its prompt texts. */
 export interface StopGuardConfig {
 	enabled: boolean;
 	provider: string;
 	model: string;
 	maxContinuations: number;
+	question: string;
+	criteria: ClassifierCriteria;
+	nudge: string;
+	guideline: string;
 }
 
 /** Limits of the image request guard. */
@@ -47,13 +72,17 @@ export interface ImageGuardConfig {
 	maxRequestBytes: number;
 }
 
-/** Provider and model the tool guard asks, and when it asks the user. */
+/** Provider and model the tool guard asks, its prompt texts, and when it asks the user. */
 export interface ToolGuardConfig {
 	enabled: boolean;
 	provider: string;
 	model: string;
 	threshold: number;
 	timeoutMs: number;
+	question: string;
+	criteria: ClassifierCriteria;
+	transcriptQuestion: string;
+	transcriptCriteria: ClassifierCriteria;
 }
 
 export interface ModelFixesConfig {
@@ -68,6 +97,10 @@ export const DEFAULT_CONFIG: ModelFixesConfig = {
 		provider: "openrouter",
 		model: "~typesafe/jev-latest",
 		maxContinuations: DEFAULT_MAX_CONTINUATIONS,
+		question: STOP_GUARD_QUESTION,
+		criteria: { ...STOP_GUARD_CRITERIA },
+		nudge: STOP_GUARD_NUDGE,
+		guideline: STOP_GUARD_GUIDELINE,
 	},
 	imageGuard: {
 		enabled: true,
@@ -79,6 +112,10 @@ export const DEFAULT_CONFIG: ModelFixesConfig = {
 		model: "~typesafe/jev-latest",
 		threshold: DEFAULT_TOOL_GUARD_THRESHOLD,
 		timeoutMs: DEFAULT_TOOL_GUARD_TIMEOUT_MS,
+		question: TOOL_GUARD_QUESTION,
+		criteria: { ...TOOL_GUARD_CRITERIA },
+		transcriptQuestion: TOOL_GUARD_TRANSCRIPT_QUESTION,
+		transcriptCriteria: { ...TOOL_GUARD_TRANSCRIPT_CRITERIA },
 	},
 };
 
@@ -95,6 +132,15 @@ function text(value: unknown, fallback: string): string {
 /** A boolean, else the fallback. */
 function flag(value: unknown, fallback: boolean): boolean {
 	return typeof value === "boolean" ? value : fallback;
+}
+
+/** Read a criteria object, falling back per side when a side is missing. */
+function criteria(value: unknown, fallback: ClassifierCriteria): ClassifierCriteria {
+	const record = value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+	return {
+		true: text(record?.true, fallback.true),
+		false: text(record?.false, fallback.false),
+	};
 }
 
 /** Read the `modelFixes` block of settings.json, merged over the defaults. */
@@ -118,6 +164,10 @@ export async function loadConfig(): Promise<ModelFixesConfig> {
 			maxContinuations: clampContinuationLimit(
 				stop?.maxContinuations ?? DEFAULT_CONFIG.stopGuard.maxContinuations,
 			),
+			question: text(stop?.question, DEFAULT_CONFIG.stopGuard.question),
+			criteria: criteria(stop?.criteria, DEFAULT_CONFIG.stopGuard.criteria),
+			nudge: text(stop?.nudge, DEFAULT_CONFIG.stopGuard.nudge),
+			guideline: text(stop?.guideline, DEFAULT_CONFIG.stopGuard.guideline),
 		},
 		imageGuard: {
 			enabled: flag(image?.enabled, DEFAULT_CONFIG.imageGuard.enabled),
@@ -129,6 +179,28 @@ export async function loadConfig(): Promise<ModelFixesConfig> {
 			model: text(tool?.model, DEFAULT_CONFIG.toolGuard.model),
 			threshold: clampThreshold(tool?.threshold, DEFAULT_CONFIG.toolGuard.threshold),
 			timeoutMs: positive(tool?.timeoutMs, DEFAULT_CONFIG.toolGuard.timeoutMs),
+			question: text(tool?.question, DEFAULT_CONFIG.toolGuard.question),
+			criteria: criteria(tool?.criteria, DEFAULT_CONFIG.toolGuard.criteria),
+			transcriptQuestion: text(tool?.transcriptQuestion, DEFAULT_CONFIG.toolGuard.transcriptQuestion),
+			transcriptCriteria: criteria(tool?.transcriptCriteria, DEFAULT_CONFIG.toolGuard.transcriptCriteria),
 		},
 	};
+}
+
+/** Read the whole settings.json object, or an empty object when it is missing. */
+async function readSettings(): Promise<Record<string, unknown>> {
+	try {
+		const parsed = JSON.parse(await readFile(SETTINGS_PATH, "utf8"));
+		return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+	} catch {
+		return {};
+	}
+}
+
+/** Write the `modelFixes` block of settings.json and keep every other key. */
+export async function saveConfig(config: ModelFixesConfig): Promise<void> {
+	const settings = await readSettings();
+	settings.modelFixes = config;
+	await mkdir(dirname(SETTINGS_PATH), { recursive: true });
+	await writeFile(SETTINGS_PATH, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 }

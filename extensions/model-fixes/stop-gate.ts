@@ -18,6 +18,21 @@ export const INTENTIONAL_STOP_THRESHOLD = 0.5;
 export const STOP_GUARD_QUESTION =
 	"Did the assistant mean to end its turn here, with no more work to do? Answer true when the reply finishes the task, asks the user a question, or waits for the user on purpose. Answer false when the reply announces work it has not done or leaves a stated step unfinished.";
 
+/** The criteria that go with the stop guard question. */
+export const STOP_GUARD_CRITERIA = {
+	true: "The reply finishes the task, asks the user a question, or waits for the user on purpose.",
+	false: "The reply announces work it has not done or leaves a stated step unfinished.",
+} as const;
+
+/** The nudge the model sees when the guard continues the run. */
+export const STOP_GUARD_NUDGE =
+	"You stopped without a tool call and the task looks unfinished. Continue now. " +
+	"If the task is really complete, reply with ✅ and no tool call.";
+
+/** The extra prompt rule that makes the complete mark reachable. */
+export const STOP_GUARD_GUIDELINE =
+	"End the turn with ✅ when the task is complete. Never send ✅ while work remains.";
+
 /** Why a message is not a plain text stop. */
 export type StopReason = "no-assistant" | "no-text" | "tool-calls" | "error" | "aborted" | "complete";
 

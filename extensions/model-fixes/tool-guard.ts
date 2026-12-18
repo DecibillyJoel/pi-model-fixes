@@ -35,10 +35,6 @@ import {
 	clampThreshold,
 	formatToolInput,
 	readsPolicyViolation,
-	TOOL_GUARD_CRITERIA,
-	TOOL_GUARD_QUESTION,
-	TOOL_GUARD_TRANSCRIPT_CRITERIA,
-	TOOL_GUARD_TRANSCRIPT_QUESTION,
 	toolGuardState,
 	toolGuardTranscriptState,
 	type TranscriptLine,
@@ -145,8 +141,8 @@ export async function judgeToolCall(
 		ctx,
 		config,
 		toolGuardState(policy, toolName, input),
-		TOOL_GUARD_QUESTION,
-		TOOL_GUARD_CRITERIA,
+		config.question,
+		config.criteria,
 	);
 }
 
@@ -163,8 +159,8 @@ export async function reviewToolCall(
 		ctx,
 		config,
 		toolGuardTranscriptState(policy, toolName, input, transcript),
-		TOOL_GUARD_TRANSCRIPT_QUESTION,
-		TOOL_GUARD_TRANSCRIPT_CRITERIA,
+		config.transcriptQuestion,
+		config.transcriptCriteria,
 	);
 }
 

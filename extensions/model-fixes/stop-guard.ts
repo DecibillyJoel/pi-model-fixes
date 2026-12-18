@@ -13,21 +13,17 @@ import {
 	clampContinuationLimit,
 	INTENTIONAL_STOP_THRESHOLD,
 	readsIntentionalStop,
+	STOP_GUARD_CRITERIA,
+	STOP_GUARD_GUIDELINE,
+	STOP_GUARD_NUDGE,
 	STOP_GUARD_QUESTION,
 	textStop,
 } from "./stop-gate.js";
 
+export { STOP_GUARD_GUIDELINE, STOP_GUARD_NUDGE };
+
 /** Custom message type of the nudge. */
 export const STOP_GUARD_CUSTOM_TYPE = "model-fixes-stop-guard";
-
-/** The nudge the model sees when the guard continues the run. */
-export const STOP_GUARD_NUDGE =
-	"You stopped without a tool call and the task looks unfinished. Continue now. " +
-	"If the task is really complete, reply with ✅ and no tool call.";
-
-/** The extra prompt rule that makes the complete mark reachable. */
-export const STOP_GUARD_GUIDELINE =
-	"End the turn with ✅ when the task is complete. Never send ✅ while work remains.";
 
 /** Longest transcript prefix sent to the classifier. */
 export const STATE_LIMIT = 4000;
@@ -76,11 +72,8 @@ export async function judgeStop(
 		questions: {
 			intentional_stop: {
 				type: "bool",
-				instructions: STOP_GUARD_QUESTION,
-				criteria: {
-					true: "The reply finishes the task, asks the user a question, or waits for the user on purpose.",
-					false: "The reply announces work it has not done or leaves a stated step unfinished.",
-				},
+				instructions: config.question,
+				criteria: { true: config.criteria.true, false: config.criteria.false },
 			},
 		},
 	});
@@ -93,7 +86,7 @@ export default function registerStopGuard(pi: ExtensionAPI): void {
 		continuations = 0;
 		const config = await loadConfig();
 		if (!config.stopGuard.enabled) return;
-		event.systemPromptOptions.promptGuidelines.push(STOP_GUARD_GUIDELINE);
+		event.systemPromptOptions.promptGuidelines.push(config.stopGuard.guideline);
 	});
 
 	pi.on("agent_before_settle", async (event, ctx) => {
@@ -127,7 +120,7 @@ export default function registerStopGuard(pi: ExtensionAPI): void {
 				{
 					type: "custom_message",
 					customType: STOP_GUARD_CUSTOM_TYPE,
-					content: STOP_GUARD_NUDGE,
+					content: config.stopGuard.nudge,
 					display: true,
 				},
 			],
