@@ -112,9 +112,9 @@ export function hasReplayableReasoning(msg: AnyMessage): boolean {
 		} catch {
 			return true;
 		}
-		if (typeof parsed !== "object" || parsed === null) return true;
+		if (typeof parsed !== "object" || parsed === null) return false;
 		const item = parsed as { type?: unknown; content?: unknown };
-		if (item.type !== "reasoning") return true;
+		if (item.type !== "reasoning") return false;
 		const content = Array.isArray(item.content) ? item.content : [];
 		return content.some((entry) => {
 			const entryBlock = entry as { type?: unknown; text?: unknown };

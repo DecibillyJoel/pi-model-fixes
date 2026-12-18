@@ -47,6 +47,7 @@ interface ViewComponent {
 
 interface Harness {
 	handler: Handler;
+	sessionStart: () => Promise<unknown>;
 	notices: string[];
 	aborts: number;
 	ctx: unknown;
@@ -65,9 +66,16 @@ function makeHost(
 		entries?: unknown[];
 		states?: unknown[];
 		questions?: string[];
+		abortThrows?: boolean;
 	} = {},
 ): Harness {
-	const host: Harness = { handler: async () => undefined, notices: [], aborts: 0, ctx: undefined };
+	const host: Harness = {
+		handler: async () => undefined,
+		sessionStart: async () => undefined,
+		notices: [],
+		aborts: 0,
+		ctx: undefined,
+	};
 	let callIndex = 0;
 
 	const ctx = {
@@ -75,6 +83,7 @@ function makeHost(
 		hasUI: (options.mode ?? "tui") === "tui",
 		abort: () => {
 			host.aborts += 1;
+			if (options.abortThrows) throw new Error("session is inactive");
 		},
 		ui: {
 			notify: (text: string) => {
@@ -123,6 +132,9 @@ function makeHost(
 	const pi = {
 		on: (event: string, handler: Handler) => {
 			if (event === "tool_call") host.handler = handler;
+			if (event === "session_start") {
+				host.sessionStart = async () => (handler as unknown as (event: unknown, ctx: unknown) => Promise<unknown>)({}, ctx);
+			}
 		},
 	};
 	guard.default(pi as never);
@@ -136,7 +148,7 @@ function call(host: Harness, toolName = "bash", input: unknown = { command: "rm 
 test("a flagged call opens the window and a deny blocks the call", async () => {
 	const host = makeHost({ probability: 0.9, decision: "deny" });
 	const result = await call(host);
-	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT, terminate: true });
 	await new Promise((resolve) => setTimeout(resolve, 5));
 	assert.equal(host.aborts, 1);
 });
@@ -179,7 +191,7 @@ test("a large call stays inside the viewport and scrolls", async () => {
 test("escape denies the call", async () => {
 	const host = makeHost({ probability: 0.9, keys: ["\u001b"] });
 	const result = await call(host);
-	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT, terminate: true });
 });
 
 test("a missing classifier fails open and warns once", async () => {
@@ -313,7 +325,7 @@ test("stage1Failure deny blocks the call when the classifier fails", async () =>
 	const host = makeHost({ stopReason: "error" });
 	const result = await call(host);
 	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
-	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT, terminate: true });
 	await new Promise((resolve) => setTimeout(resolve, 5));
 	assert.equal(host.aborts, 1);
 });
@@ -346,7 +358,7 @@ test("stage1Failure prompt with Deny blocks the call", async () => {
 	const host = makeHost({ stopReason: "error", keys: ["\r"] });
 	const result = await call(host);
 	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
-	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT, terminate: true });
 });
 
 test("stage2Failure deny blocks the call when stage 2 fails", async () => {
@@ -362,7 +374,7 @@ test("stage2Failure deny blocks the call when stage 2 fails", async () => {
 	};
 	const result = await call(host);
 	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
-	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT, terminate: true });
 });
 
 test("stage2Failure prompt opens the failure window for stage 2", async () => {
@@ -391,7 +403,7 @@ test("headedFlag abort blocks a flagged call without a window", async () => {
 	const host = makeHost({ probabilities: [0.9, 0.9], rendered });
 	const result = await call(host);
 	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
-	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT, terminate: true });
 	assert.equal(rendered.length, 0);
 });
 
@@ -410,7 +422,7 @@ test("headlessFlag abort blocks a flagged call in a headless session", async () 
 	const host = makeHost({ probabilities: [0.9, 0.9], mode: "print" });
 	const result = await call(host);
 	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
-	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT, terminate: true });
 });
 
 test("headlessFailure abort blocks a call when the check fails in a headless session", async () => {
@@ -418,5 +430,42 @@ test("headlessFailure abort blocks a call when the check fails in a headless ses
 	const host = makeHost({ stopReason: "error", mode: "print" });
 	const result = await call(host);
 	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
-	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT, terminate: true });
+});
+
+test("a deny blocks the call with terminate and ignores an inactive session abort", async () => {
+	const host = makeHost({ probability: 0.9, decision: "deny", abortThrows: true });
+	const result = await call(host);
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT, terminate: true });
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.equal(host.aborts, 1);
+});
+
+test("session_start reloads the policy file", async () => {
+	guard.clearPolicyCache();
+	const states: unknown[] = [];
+	const first = makeHost({ probability: 0.1, states });
+	await call(first);
+	assert.equal((states[0] as { policy: string }).policy.trim(), "Do not run destructive commands.");
+	writeFileSync(join(dir, "AGENTS.md"), "Never delete user data.\n");
+	const second = makeHost({ probability: 0.1, states });
+	await call(second);
+	assert.equal((states[1] as { policy: string }).policy.trim(), "Do not run destructive commands.");
+	await second.sessionStart();
+	const third = makeHost({ probability: 0.1, states });
+	await call(third);
+	assert.equal((states[2] as { policy: string }).policy.trim(), "Never delete user data.");
+	writeFileSync(join(dir, "AGENTS.md"), "Do not run destructive commands.\n");
+	await third.sessionStart();
+});
+
+test("session_start resets the missing-classifier warning", async () => {
+	const host = makeHost({ classifier: false });
+	await host.sessionStart();
+	await call(host);
+	await call(host);
+	assert.equal(host.notices.length, 1);
+	await host.sessionStart();
+	await call(host);
+	assert.equal(host.notices.length, 2);
 });

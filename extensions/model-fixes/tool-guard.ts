@@ -392,9 +392,15 @@ async function askUser(
 }
 
 /** Block the call and stop the run. Queued messages return to the editor. */
-function denyCall(ctx: ExtensionContext): { block: true; reason: string } {
-	setTimeout(() => ctx.abort(), 0);
-	return { block: true, reason: DENIED_TEXT };
+function denyCall(ctx: ExtensionContext): { block: true; reason: string; terminate: true } {
+	setTimeout(() => {
+		try {
+			ctx.abort();
+		} catch {
+			// The session can be inactive when the call is denied.
+		}
+	}, 0);
+	return { block: true, reason: DENIED_TEXT, terminate: true };
 }
 
 /** True when the session can show a custom window. */
@@ -413,7 +419,7 @@ function failureText(ctx: ExtensionContext, config: ToolGuardConfig, toolName: s
 /** Result of one stage: either a probability, or a value the hook returns. */
 type StageResult =
 	| { kind: "pass"; probability: number }
-	| { kind: "stop"; value: { block: true; reason: string } | undefined };
+	| { kind: "stop"; value: { block: true; reason: string; terminate: true } | undefined };
 
 /** Run one stage and apply the failure setting until it runs or a decision is made. */
 async function runStage(
@@ -612,6 +618,11 @@ async function askFailure(
 }
 
 export default function registerToolGuard(pi: ExtensionAPI): void {
+	pi.on("session_start", async () => {
+		clearPolicyCache();
+		warned = false;
+	});
+
 	pi.on("tool_call", async (event, ctx) => {
 		// The checker stays enabled by default. One bad configuration keeps the checker on.
 		const config = await loadConfig();

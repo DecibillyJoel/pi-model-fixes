@@ -82,6 +82,10 @@ export async function judgeStop(
 }
 
 export default function registerStopGuard(pi: ExtensionAPI): void {
+	pi.on("session_start", async () => {
+		warned = false;
+	});
+
 	pi.on("before_agent_start", async (event, _ctx) => {
 		continuations = 0;
 		const config = await loadConfig();

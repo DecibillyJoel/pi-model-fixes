@@ -32,7 +32,7 @@ The four fixes start with pi. They need no command.
 To change the guard settings, run the `/model-fixes` command in pi. The command opens a menu:
 
 - `Stop guard: on|off` opens the stop guard settings: enable switch, classifier model, max continuations, question text, criteria text, nudge text, and guideline text.
-- `Tool guard: on|off` opens the tool guard settings: enable switch, classifier model, threshold, timeout, question text, criteria text, stage 2 question text, and stage 2 criteria text.
+- `Tool guard: on|off` opens the tool guard settings: enable switch, classifier model, threshold, and timeout. The menu also sets the question text, criteria text, stage 2 question text, and stage 2 criteria text. It also sets five actions: stage 1 failure action, stage 2 failure action, headed flag action, headless failure action, and headless flag action.
 - `Image guard: on|off` opens the image guard settings: enable switch and max request bytes.
 - `Done` closes the menu.
 
@@ -228,7 +228,7 @@ Without a user interface, `headlessFailure` applies to a stage failure and `head
 
 The window shows the tool name, the violation probability and the tool input as JSON. The body of the input has a fixed viewport of 3 to 20 lines. Use `pageUp` and `pageDown` to scroll, and `home` and `end` to jump. The mouse wheel also scrolls in fullscreen mode.
 
-The actions are Deny and Accept. `escape` denies. A denied call does not run. The extension blocks the call and stops the run. Queued messages return to the editor.
+The approval window has two actions: Deny and Accept. `escape` denies. The failure window has three actions: Deny, Accept and Retry check. Retry check runs the same stage again. `escape` denies. A denied call does not run. The extension blocks the call and stops the run. Queued messages return to the editor.
 
 The classifier state holds three keys at stage 1: `policy`, `tool` and `input`. Stage 2 adds a fourth key, `transcript`. The guard cuts the policy at 30 000 characters and the input at 20 000 characters. It cuts one transcript line at 8 000 characters and the whole transcript at 60 000 characters. The guard keeps the newest transcript lines and marks a cut. The guard asks one boolean question, `policy_violation`, and reads the `probability` field of the answer.
 
