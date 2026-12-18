@@ -95,24 +95,27 @@ function isReasoningModelTurn(ctx: ExtensionContext, msg: AnyMessage): boolean {
 }
 
 /**
- * Whether the turn carries a reasoning item the gateway accepts. A signed
- * `thinking` block is only replayable when its `thinkingSignature` parses to a
- * Responses reasoning item with non-empty `content[].reasoning_text` — the
- * gateway rejects summary-only and encrypted-only items. The completions API
- * stores the same information as an array of `reasoning.text` entries, so an
- * array with a non-empty `reasoning.text` text is replayable too. A non-JSON
- * signature (for example an Anthropic signature) is outside this fix's scope
- * and is left alone rather than misclassified.
+ * Whether the turn carries a reasoning item the gateway accepts. Responses
+ * APIs store reasoning as JSON, so a signed `thinking` block is replayable only
+ * when its `thinkingSignature` parses to a Responses reasoning item with
+ * non-empty `content[].reasoning_text` — the gateway rejects summary-only and
+ * encrypted-only items. The completions API stores the same information as an
+ * array of `reasoning.text` entries, so an array with a non-empty
+ * `reasoning.text` text is replayable too. Other APIs use opaque signatures
+ * (for example an Anthropic signature), so any non-empty signature is
+ * replayable there.
  */
 export function hasReplayableReasoning(msg: AnyMessage): boolean {
 	if (!isAssistantMessage(msg)) return false;
+	const jsonApi = usesJsonReasoningSignature(msg.api);
 	return msg.content.some((block) => {
 		if (block.type !== "thinking" || !block.thinkingSignature) return false;
+		if (!jsonApi) return true;
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(block.thinkingSignature);
 		} catch {
-			return true;
+			return false;
 		}
 		if (typeof parsed !== "object" || parsed === null) return false;
 		if (Array.isArray(parsed)) {
@@ -129,6 +132,16 @@ export function hasReplayableReasoning(msg: AnyMessage): boolean {
 			return entryBlock?.type === "reasoning_text" && typeof entryBlock.text === "string" && entryBlock.text.trim().length > 0;
 		});
 	});
+}
+
+/** Whether this API stores reasoning signatures as JSON. */
+function usesJsonReasoningSignature(api: string | undefined): boolean {
+	return responsesApiNeedsJsonSignatures(api) || api === "openai-completions";
+}
+
+/** Whether the serialized reasoning signature is a Responses JSON item. */
+function isResponsesApi(api: string | undefined): boolean {
+	return responsesApiNeedsJsonSignatures(api);
 }
 
 /**
@@ -160,21 +173,29 @@ export function syntheticReasoningItem(msg: AnyMessage): ContentBlock {
 	};
 }
 
-/**
- * Predicate form so the transforms stay pure and testable; `isReasoningModel`
- * decides per message (handlers derive it from the model registry).
- */
-export function synthesizeMissingReasoning<T extends AnyMessage>(
-	msg: T,
-	isReasoningModel: (msg: AnyMessage) => boolean,
-): T {
-	if (!isUnpairedToolCallTurn(msg, isReasoningModel(msg))) return msg;
+/** Add a synthetic reasoning block before the tool call of a Responses turn. */
+function withSyntheticReasoning<T extends AnyMessage>(msg: T): T {
 	// Drop existing thinking blocks: none of them is replayable (otherwise this
 	// turn would not be poisoned), and leaving a summary-only or encrypted-only
 	// item between the synthetic one and the tool call would keep the gateway
 	// from finding reasoning_text on the paired item.
 	const content = (msg.content as ContentBlock[]).filter((block) => block.type !== "thinking");
 	return { ...msg, content: [syntheticReasoningItem(msg), ...content] } as T;
+}
+
+/**
+ * Predicate form so the transforms stay pure and testable; `isReasoningModel`
+ * decides per message (handlers derive it from the model registry). Only
+ * Responses APIs receive a synthetic JSON reasoning item. Other APIs keep
+ * their own signature format and are left alone.
+ */
+export function synthesizeMissingReasoning<T extends AnyMessage>(
+	msg: T,
+	isReasoningModel: (msg: AnyMessage) => boolean,
+): T {
+	if (!isUnpairedToolCallTurn(msg, isReasoningModel(msg))) return msg;
+	if (!isResponsesApi(msg.api)) return msg;
+	return withSyntheticReasoning(msg);
 }
 
 /** Whole-history pass used by `context`. Idempotent. */
@@ -209,27 +230,31 @@ export interface HistoryRepair {
  * with the target identity so pi-ai keeps that item. Runs on pi's request
  * clone, so stored history is untouched.
  *
- * Only same-API turns are rewritten: the signature format is owned by the API,
- * and an `anthropic-messages` thinking signature would make pi-ai's Responses
- * serializer throw if it were relabelled as an `openai-responses` message.
- * Cross-API tool-call turns cannot carry a reasoning item into a Responses
- * request and are left untouched.
+ * Cross-API turns move to the target only when the target is a Responses API
+ * and the turn has no incompatible signature. A turn without thinking blocks
+ * gets a synthetic reasoning item. A turn with an opaque signature, such as an
+ * Anthropic signature, is left untouched because the Responses serializer
+ * cannot parse it.
  */
 export function replaySafeHistory<T extends AnyMessage>(
 	messages: T[],
 	target: TargetModel,
 ): T[] {
 	if (target.reasoning !== true) return messages;
+	const targetIsResponses = isResponsesApi(target.api);
 	let changed = false;
 	const out = messages.map((msg) => {
 		if (!isAssistantMessage(msg) || !msg.content.some((block) => block.type === "toolCall")) return msg;
-		if (msg.api !== target.api) return msg;
-		const next: AnyMessage = hasReplayableReasoning(msg)
-			? msg
-			: synthesizeMissingReasoning(msg, () => true);
+		const sameApi = msg.api === target.api;
+		if (!sameApi && !targetIsResponses) return msg;
 		// Responses APIs JSON-parse every retained signature once the turn looks same-model.
+		if (targetIsResponses && !thinkingSignaturesAreJson(msg)) return msg;
+		let next: AnyMessage = msg;
+		if (!hasReplayableReasoning(msg)) {
+			if (!targetIsResponses) return msg;
+			next = withSyntheticReasoning(msg);
+		}
 		if (!isAssistantMessage(next)) return msg;
-		if (responsesApiNeedsJsonSignatures(target.api) && !thinkingSignaturesAreJson(next)) return msg;
 		if (
 			next === msg &&
 			next.provider === target.provider &&
@@ -314,6 +339,7 @@ export default function reasoningReplayFix(pi: ExtensionAPI) {
 	// the same-model synthesis.
 	pi.on("context", async (event, ctx) => {
 		const target = ctx.model;
+		if (target && target.reasoning === false) return;
 		const messages = target?.reasoning
 			? replaySafeHistory(event.messages, target)
 			: synthesizeMissingReasoningInHistory(event.messages, isReasoningModel(ctx));

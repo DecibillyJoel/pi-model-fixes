@@ -131,6 +131,43 @@ test("judgeStop aborts a stalled classifier request after the timeout", async ()
 	assert.ok(Date.now() - started < 1000);
 });
 
+test("judgeStop returns on timeout when the classifier ignores the signal", async () => {
+	const host = makeHost({
+		classifier: true,
+		classify: () => new Promise(() => {}),
+	});
+	const loaded = await config.loadConfig();
+	const started = Date.now();
+	const result = await stop.judgeStop(host.ctx as never, "Let me check the file.", {
+		...loaded.stopGuard,
+		timeoutMs: 20,
+	});
+	assert.equal(result, undefined);
+	assert.ok(Date.now() - started < 1000);
+});
+
+test("judgeStop links the context signal to the classifier signal", async () => {
+	let seenSignal: AbortSignal | undefined;
+	const host = makeHost({
+		classifier: true,
+		classify: (callOptions) => {
+			seenSignal = callOptions?.signal;
+			return new Promise(() => {});
+		},
+	});
+	const external = new AbortController();
+	(host.ctx as { signal?: AbortSignal }).signal = external.signal;
+	const loaded = await config.loadConfig();
+	const pending = stop.judgeStop(host.ctx as never, "Let me check the file.", {
+		...loaded.stopGuard,
+		timeoutMs: 5000,
+	});
+	setTimeout(() => external.abort(), 10);
+	const result = await pending;
+	assert.equal(result, undefined);
+	assert.equal(seenSignal?.aborted, true);
+});
+
 test("two sessions keep separate warnings", async () => {
 	const a = makeHost({ sessionId: "stop-warn-a" });
 	const b = makeHost({ sessionId: "stop-warn-b" });

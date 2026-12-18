@@ -111,6 +111,25 @@ export function clearPolicyCache(session?: string): void {
 	else policyCache.delete(session);
 }
 
+/** Reject when the signal aborts, even if the provider ignores the signal. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+	if (signal.aborted) return Promise.reject(new Error("aborted"));
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = () => reject(new Error("aborted"));
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(
+			(value) => {
+				signal.removeEventListener("abort", onAbort);
+				resolve(value);
+			},
+			(error) => {
+				signal.removeEventListener("abort", onAbort);
+				reject(error);
+			},
+		);
+	});
+}
+
 /** Read the classifier answers and return the violation probability. */
 async function askClassifier(
 	ctx: ExtensionContext,
@@ -123,20 +142,29 @@ async function askClassifier(
 	if (!model) return undefined;
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), config.timeoutMs);
+	const external = ctx.signal;
+	const onExternalAbort = () => controller.abort();
+	if (external) {
+		if (external.aborted) controller.abort();
+		else external.addEventListener("abort", onExternalAbort, { once: true });
+	}
 	try {
-		const result = await ctx.modelRegistry.classify(
-			model,
-			{
-				state: state as never,
-				questions: {
-					policy_violation: {
-						type: "bool",
-						instructions: question,
-						criteria,
+		const result = await abortable(
+			ctx.modelRegistry.classify(
+				model,
+				{
+					state: state as never,
+					questions: {
+						policy_violation: {
+							type: "bool",
+							instructions: question,
+							criteria,
+						},
 					},
 				},
-			},
-			{ signal: controller.signal },
+				{ signal: controller.signal },
+			),
+			controller.signal,
 		);
 		if (result.stopReason !== "stop") return undefined;
 		return readsPolicyViolation(result);
@@ -144,6 +172,7 @@ async function askClassifier(
 		return undefined;
 	} finally {
 		clearTimeout(timer);
+		external?.removeEventListener("abort", onExternalAbort);
 	}
 }
 

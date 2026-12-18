@@ -290,6 +290,17 @@ export function setClassifierOverride(
 	runtimeOverrides.set(session, entry);
 }
 
+/** Drop one guard's session override. */
+export function clearClassifierOverride(
+	key: "stopGuard" | "toolGuard",
+	session = DEFAULT_SESSION_KEY,
+): void {
+	const entry = runtimeOverrides.get(session);
+	if (!entry) return;
+	delete entry[key];
+	if (!entry.stopGuard && !entry.toolGuard) runtimeOverrides.delete(session);
+}
+
 /** Drop session overrides. With no session, drop every session override. */
 export function clearClassifierOverrides(session?: string): void {
 	if (session === undefined) runtimeOverrides.clear();

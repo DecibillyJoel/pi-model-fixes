@@ -9,8 +9,10 @@ import {
 	HEADLESS_VALUES,
 	MAX_TIMEOUT_MS,
 	STAGE_FAILURE_VALUES,
+	clearClassifierOverride,
 	loadStoredConfig,
 	saveConfig,
+	sessionKey,
 	type ClassifierCriteria,
 	type ImageGuardConfig,
 	type ModelFixesConfig,
@@ -228,7 +230,10 @@ async function editStopGuard(
 			if (value !== undefined) current = { ...current, enabled: value };
 		} else if (choice === "model") {
 			const picked = await pickModel(ctx, "Stop guard classifier", modelLabel(current.provider, current.model));
-			if (picked) current = { ...current, provider: picked.provider, model: picked.model };
+			if (picked) {
+				current = { ...current, provider: picked.provider, model: picked.model };
+				clearClassifierOverride("stopGuard", sessionKey(ctx));
+			}
 		} else if (choice === "max") {
 			const value = await editNumberValue(
 				ctx,
@@ -291,7 +296,10 @@ async function editToolGuard(
 			if (value !== undefined) current = { ...current, enabled: value };
 		} else if (choice === "model") {
 			const picked = await pickModel(ctx, "Tool guard classifier", modelLabel(current.provider, current.model));
-			if (picked) current = { ...current, provider: picked.provider, model: picked.model };
+			if (picked) {
+				current = { ...current, provider: picked.provider, model: picked.model };
+				clearClassifierOverride("toolGuard", sessionKey(ctx));
+			}
 		} else if (choice === "threshold") {
 			const value = await editNumberValue(
 				ctx,

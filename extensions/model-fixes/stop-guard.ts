@@ -72,6 +72,25 @@ function warnOnce(ctx: ExtensionContext, state: StopGuardSessionState, text: str
 	else console.error(text);
 }
 
+/** Reject when the signal aborts, even if the provider ignores the signal. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+	if (signal.aborted) return Promise.reject(new Error("aborted"));
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = () => reject(new Error("aborted"));
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(
+			(value) => {
+				signal.removeEventListener("abort", onAbort);
+				resolve(value);
+			},
+			(error) => {
+				signal.removeEventListener("abort", onAbort);
+				reject(error);
+			},
+		);
+	});
+}
+
 /** Ask the classifier for the probability that the model meant to stop. */
 export async function judgeStop(
 	ctx: ExtensionContext,
@@ -82,20 +101,29 @@ export async function judgeStop(
 	if (!model) return undefined;
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), config.timeoutMs);
+	const external = ctx.signal;
+	const onExternalAbort = () => controller.abort();
+	if (external) {
+		if (external.aborted) controller.abort();
+		else external.addEventListener("abort", onExternalAbort, { once: true });
+	}
 	try {
-		const result = await ctx.modelRegistry.classify(
-			model,
-			{
-				state: { text: text.slice(0, STATE_LIMIT) },
-				questions: {
-					intentional_stop: {
-						type: "bool",
-						instructions: config.question,
-						criteria: { true: config.criteria.true, false: config.criteria.false },
+		const result = await abortable(
+			ctx.modelRegistry.classify(
+				model,
+				{
+					state: { text: text.slice(0, STATE_LIMIT) },
+					questions: {
+						intentional_stop: {
+							type: "bool",
+							instructions: config.question,
+							criteria: { true: config.criteria.true, false: config.criteria.false },
+						},
 					},
 				},
-			},
-			{ signal: controller.signal },
+				{ signal: controller.signal },
+			),
+			controller.signal,
 		);
 		if (result.stopReason !== "stop") return undefined;
 		return readsIntentionalStop(result);
@@ -103,6 +131,7 @@ export async function judgeStop(
 		return undefined;
 	} finally {
 		clearTimeout(timer);
+		external?.removeEventListener("abort", onExternalAbort);
 	}
 }
 

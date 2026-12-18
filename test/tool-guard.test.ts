@@ -293,14 +293,48 @@ test("the transcript stage sends the transcript and skips thinking and tool resu
 
 test("a stage 2 failure allows the call", async () => {
 	const rendered: string[] = [];
-	const host = makeHost({ probabilities: [0.9, undefined as unknown as number], rendered });
-	// An undefined probability makes the answer shape invalid.
-	(host.ctx as { modelRegistry: { classify: unknown } }).modelRegistry.classify = async () => ({
-		stopReason: "error",
-		answers: {},
-	});
+	let attempt = 0;
+	const host = makeHost({ rendered });
+	(host.ctx as { modelRegistry: { classify: unknown } }).modelRegistry.classify = async () => {
+		attempt += 1;
+		return attempt === 1
+			? { stopReason: "stop", answers: { policy_violation: { type: "bool", probability: 0.9 } } }
+			: { stopReason: "error", answers: {} };
+	};
 	assert.equal(await call(host), undefined);
 	assert.equal(rendered.length, 0);
+	assert.equal(attempt, 2);
+});
+
+test("a timeout returns when the classifier ignores the signal", async () => {
+	writeToolGuardSettings({ timeoutMs: 20 });
+	const host = makeHost();
+	(host.ctx as { modelRegistry: { classify: unknown } }).modelRegistry.classify = () => new Promise(() => {});
+	const started = Date.now();
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.equal(result, undefined);
+	assert.ok(Date.now() - started < 1000);
+});
+
+test("a tool guard call links the context signal to the classifier signal", async () => {
+	let seenSignal: AbortSignal | undefined;
+	const host = makeHost();
+	(host.ctx as { modelRegistry: { classify: unknown } }).modelRegistry.classify = (
+		_model: unknown,
+		_request: unknown,
+		callOptions?: { signal?: AbortSignal },
+	) => {
+		seenSignal = callOptions?.signal;
+		return new Promise(() => {});
+	};
+	const external = new AbortController();
+	(host.ctx as { signal?: AbortSignal }).signal = external.signal;
+	const pending = call(host);
+	setTimeout(() => external.abort(), 10);
+	const result = await pending;
+	assert.equal(result, undefined);
+	assert.equal(seenSignal?.aborted, true);
 });
 
 function writeToolGuardSettings(extra: Record<string, unknown>): void {

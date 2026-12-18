@@ -33,9 +33,23 @@ interface Host {
 function makeHost(options: {
 	available?: ReadonlyArray<{ provider: string; id: string }>;
 	models?: ReadonlyArray<{ provider: string; id: string }>;
+	catalog?: ReadonlyArray<{ provider: string; id: string }>;
+	withAvailableOfType?: boolean;
 }): Host {
 	const host: Host = { start: async () => undefined, notices: [], ctx: undefined };
 	const all = options.available ?? options.models ?? [];
+	const catalog = options.catalog ?? all;
+	const registry = {
+		findOfType: (type: string, provider: string, model: string) => {
+			if (type !== "classifier") return undefined;
+			const found = all.find((one) => one.provider === provider && one.id === model);
+			return found ? { ...found, api: "typesafe-system-one" } : undefined;
+		},
+		...(options.withAvailableOfType === false
+			? {}
+			: { getAvailableOfType: async (type: string) => (type === "classifier" ? all : []) }),
+		getModelsOfType: (type: string) => (type === "classifier" ? catalog : []),
+	};
 	const ctx = {
 		mode: "print",
 		hasUI: false,
@@ -44,15 +58,7 @@ function makeHost(options: {
 				host.notices.push(text);
 			},
 		},
-		modelRegistry: {
-			findOfType: (type: string, provider: string, model: string) => {
-				if (type !== "classifier") return undefined;
-				const found = all.find((one) => one.provider === provider && one.id === model);
-				return found ? { ...found, api: "typesafe-system-one" } : undefined;
-			},
-			getAvailableOfType: async (type: string) => (type === "classifier" ? all : []),
-			getModelsOfType: (type: string) => (type === "classifier" ? all : []),
-		},
+		modelRegistry: registry,
 	};
 	host.ctx = ctx;
 	const pi = {
@@ -180,6 +186,30 @@ test("no decision model at all leaves the value and says so", async () => {
 	const loaded = await config.loadConfig();
 	assert.equal(loaded.stopGuard.provider, "");
 	assert.equal(loaded.stopGuard.model, "");
+});
+
+test("catalog models without configured auth are not discovered", async () => {
+	resetSettings();
+	const host = makeHost({ available: [], catalog: AVAILABLE });
+	await host.start({}, host.ctx);
+	assert.equal(host.notices.length, 2);
+	assert.match(host.notices[0], /no decision model/);
+	assert.match(host.notices[1], /no decision model/);
+	const loaded = await config.loadConfig();
+	assert.equal(loaded.stopGuard.provider, "");
+	assert.equal(loaded.stopGuard.model, "");
+	assert.equal(loaded.toolGuard.provider, "");
+	assert.equal(loaded.toolGuard.model, "");
+});
+
+test("catalog models are used when the available-model method is absent", async () => {
+	resetSettings();
+	const host = makeHost({ catalog: AVAILABLE, withAvailableOfType: false });
+	await host.start({}, host.ctx);
+	assert.match(host.notices[0], /Stop guard classifier was empty/);
+	const stored = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	assert.equal(stored.modelFixes.stopGuard.provider, "openrouter");
+	assert.equal(stored.modelFixes.stopGuard.model, "~typesafe/jev-latest");
 });
 
 test("a disabled guard is left alone", async () => {

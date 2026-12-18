@@ -221,6 +221,38 @@ test("a session classifier override is not written by an unrelated save", async 
 	assert.equal(stored.modelFixes.stopGuard.model, "configured-model");
 });
 
+test("saving a picked model clears the session override for that guard", async () => {
+	resetSettings();
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({
+			modelFixes: {
+				stopGuard: { provider: "openrouter", model: "configured-model" },
+			},
+		}),
+	);
+	config.clearClassifierOverrides();
+	config.setClassifierOverride("stopGuard", "openrouter", "~typesafe/jev-latest");
+	config.setClassifierOverride("toolGuard", "openrouter", "~typesafe/jev-latest");
+	try {
+		const ctx = makeCtx([
+			"Stop guard",
+			"Model: openrouter/configured-model",
+			"openrouter/typesafe/jev-1.14",
+			"Back",
+			"Done",
+		]);
+		await ui.runModelFixesCommand(ctx as never);
+		const loaded = await config.loadConfig();
+		assert.equal(loaded.stopGuard.provider, "openrouter");
+		assert.equal(loaded.stopGuard.model, "typesafe/jev-1.14");
+		assert.equal(loaded.toolGuard.provider, "openrouter");
+		assert.equal(loaded.toolGuard.model, "~typesafe/jev-latest");
+	} finally {
+		config.clearClassifierOverrides();
+	}
+});
+
 test("the non-TUI path prints a summary and saves nothing", async () => {
 	resetSettings();
 	const notices: string[] = [];
