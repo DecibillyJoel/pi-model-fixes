@@ -5,9 +5,10 @@
  * call gets a second review that includes the session transcript. Only a call
  * that both stages flag opens an approval window.
  *
- * The guard fails open. When the classifier is missing, fails, or times out,
- * or when the session cannot show the window, the call runs and one warning is
- * reported.
+ * The guard fails open by default. When the classifier is missing, fails, or
+ * times out, or when the session cannot show the window, the call runs and one
+ * warning is reported. The `stage1Failure`, `stage2Failure`, `headedFlag`,
+ * `headlessFailure` and `headlessFlag` settings change that behaviour.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -390,6 +391,226 @@ async function askUser(
 	return decision === "accept" ? "accept" : "deny";
 }
 
+/** Block the call and stop the run. Queued messages return to the editor. */
+function denyCall(ctx: ExtensionContext): { block: true; reason: string } {
+	setTimeout(() => ctx.abort(), 0);
+	return { block: true, reason: DENIED_TEXT };
+}
+
+/** True when the session can show a custom window. */
+function isHeaded(ctx: ExtensionContext): boolean {
+	return ctx.mode === "tui" && Boolean(ctx.ui?.custom);
+}
+
+/** Explain why a stage could not run. */
+function failureText(ctx: ExtensionContext, config: ToolGuardConfig, toolName: string, policyMissing: boolean): string {
+	if (policyMissing) return `Tool guard is idle: no policy file at ${POLICY_PATH}.`;
+	const model = ctx.modelRegistry.findOfType("classifier", config.provider, config.model);
+	if (model) return `Tool guard could not get a classification for ${toolName}.`;
+	return `Tool guard is idle: no classifier ${config.provider}/${config.model} is available.`;
+}
+
+/** Result of one stage: either a probability, or a value the hook returns. */
+type StageResult =
+	| { kind: "pass"; probability: number }
+	| { kind: "stop"; value: { block: true; reason: string } | undefined };
+
+/** Run one stage and apply the failure setting until it runs or a decision is made. */
+async function runStage(
+	ctx: ExtensionContext,
+	toolName: string,
+	input: string,
+	config: ToolGuardConfig,
+	stage: 1 | 2,
+	classify: () => Promise<number | undefined>,
+	describeFailure: () => string,
+): Promise<StageResult> {
+	const headed = isHeaded(ctx);
+	while (true) {
+		const probability = await classify();
+		if (probability !== undefined) return { kind: "pass", probability };
+		const action = headed ? (stage === 1 ? config.stage1Failure : config.stage2Failure) : config.headlessFailure;
+		if (action === "warn") {
+			warnOnce(ctx, describeFailure());
+			return { kind: "stop", value: undefined };
+		}
+		if (action === "deny" || action === "abort") return { kind: "stop", value: denyCall(ctx) };
+		const outcome = await askFailure(ctx, toolName, input, stage);
+		if (outcome === "retry") continue;
+		if (outcome === "accept") return { kind: "stop", value: undefined };
+		return { kind: "stop", value: denyCall(ctx) };
+	}
+}
+
+/** Prompt window: the check could not run and the three actions. */
+class CheckFailureView implements Component {
+	private readonly box = new Box(1, 1);
+	private readonly body: Markdown;
+	private readonly list: SelectList;
+	private readonly status: Text;
+	private readonly terminalRows: () => number;
+	private readonly requestRender: () => void;
+	private readonly done: (decision: "accept" | "deny" | "retry") => void;
+	private finished = false;
+	private offset = 0;
+	private bodyLines: string[] = [];
+	private bodyWidth = 0;
+
+	/** Take the viewport keys so the transcript does not scroll behind the window. */
+	capturesViewportInput = true;
+
+	constructor(
+		toolName: string,
+		input: string,
+		stage: 1 | 2,
+		theme: Theme,
+		terminalRows: () => number,
+		requestRender: () => void,
+		done: (decision: "accept" | "deny" | "retry") => void,
+	) {
+		this.requestRender = requestRender;
+		this.terminalRows = terminalRows;
+		this.done = done;
+
+		this.box.addChild(
+			new Text(theme.fg("warning", theme.bold(`Tool guard could not run the stage ${stage} policy check`)), 0, 0),
+		);
+		this.box.addChild(new Text(theme.fg("text", `Tool: ${sanitizeText(toolName).text}`), 0, 1));
+
+		const fence = codeFence(input);
+		const code = `${fence}json\n${input}\n${fence}`;
+		this.body = new Markdown(code, 0, 1, getMarkdownTheme());
+		this.box.addChild(this.body);
+
+		this.list = new SelectList(
+			[
+				{ value: "deny", label: "Deny", description: "Block the call and stop the run" },
+				{ value: "accept", label: "Accept", description: "Run the call as requested" },
+				{ value: "retry", label: "Retry check", description: "Run the policy check again" },
+			],
+			3,
+			getSelectListTheme(),
+		);
+		this.list.onSelect = (item) => this.settle(item.value as "accept" | "deny" | "retry");
+		this.list.onCancel = () => this.settle("deny");
+		this.box.addChild(this.list);
+
+		this.status = new Text("", 0, 0);
+		this.box.addChild(this.status);
+		this.box.addChild(
+			new Text(
+				theme.fg("dim", "up/down move, enter confirms, escape denies, pgup/pgdn scrolls the call"),
+				0,
+				1,
+			),
+		);
+	}
+
+	private settle(decision: "accept" | "deny" | "retry"): void {
+		if (this.finished) return;
+		this.finished = true;
+		this.done(decision);
+	}
+
+	private viewportHeight(): number {
+		return viewportBudget(this.terminalRows());
+	}
+
+	private paintBody(width: number): void {
+		const bodyWidth = Math.max(1, width - 2);
+		if (this.bodyLines.length > 0 && this.bodyWidth === bodyWidth) return;
+		this.bodyWidth = bodyWidth;
+		this.bodyLines = [...this.body.render(bodyWidth)];
+	}
+
+	private describeWindow(): string {
+		const window = visibleWindow(this.bodyLines.length, this.viewportHeight(), this.offset);
+		return scrollIndicator(window.start, window.end, this.bodyLines.length);
+	}
+
+	private scroll(delta: number): void {
+		this.paintBody(this.bodyWidth === 0 ? 80 : this.bodyWidth + 2);
+		this.offset = nextOffset(this.offset, delta, this.bodyLines.length, this.viewportHeight());
+		this.status.setText(this.describeWindow());
+	}
+
+	render(width: number): readonly string[] {
+		this.paintBody(width);
+		const viewport = this.viewportHeight();
+		const window = visibleWindow(this.bodyLines.length, viewport, this.offset);
+		this.offset = window.start;
+		this.status.setText(this.describeWindow());
+
+		const lines: string[] = [];
+		for (const child of this.box.children) {
+			if (child === this.body) {
+				for (const line of this.bodyLines.slice(window.start, window.end)) lines.push(` ${line}`);
+				continue;
+			}
+			lines.push(...child.render(width));
+		}
+		return lines;
+	}
+
+	handleInput(data: string): void {
+		const page = Math.max(1, this.viewportHeight() - 1);
+		if (matchesKey(data, Key.pageUp)) {
+			this.scroll(-page);
+			this.requestRender();
+			return;
+		}
+		if (matchesKey(data, Key.pageDown)) {
+			this.scroll(page);
+			this.requestRender();
+			return;
+		}
+		if (matchesKey(data, Key.home)) {
+			this.scroll(-Number.MAX_SAFE_INTEGER);
+			this.requestRender();
+			return;
+		}
+		if (matchesKey(data, Key.end)) {
+			this.scroll(Number.MAX_SAFE_INTEGER);
+			this.requestRender();
+			return;
+		}
+		this.list.handleInput(data);
+		if (!this.finished) this.requestRender();
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		const delta = wheelDelta(event);
+		if (delta !== 0) {
+			this.scroll(delta);
+			this.requestRender();
+			return { handled: true };
+		}
+		return this.box.handleMouse(event);
+	}
+
+	invalidate(): void {
+		this.box.invalidate();
+		this.bodyLines = [];
+	}
+}
+
+/** Ask the user what to do when a check could not run. */
+async function askFailure(
+	ctx: ExtensionContext,
+	toolName: string,
+	input: string,
+	stage: 1 | 2,
+): Promise<"accept" | "deny" | "retry"> {
+	if (!isHeaded(ctx)) return "deny";
+	const decision = await ctx.ui.custom<"accept" | "deny" | "retry">(
+		(tui, theme, _keybindings, done) =>
+			new CheckFailureView(toolName, input, stage, theme, () => tui.terminal?.rows ?? 30, () => tui.requestRender(), done),
+		{ blocked: { kind: "permission", message: "Review a failed policy check" } },
+	);
+	if (decision === "accept" || decision === "retry") return decision;
+	return "deny";
+}
+
 export default function registerToolGuard(pi: ExtensionAPI): void {
 	pi.on("tool_call", async (event, ctx) => {
 		// The checker stays enabled by default. One bad configuration keeps the checker on.
@@ -397,34 +618,22 @@ export default function registerToolGuard(pi: ExtensionAPI): void {
 		if (!config.toolGuard.enabled) return;
 
 		const policy = await loadPolicy();
-		if (policy === undefined) {
-			warnOnce(ctx, `Tool guard is idle: no policy file at ${POLICY_PATH}.`);
-			return;
-		}
+		const input = sanitizeText(formatToolInput(event.input)).text;
+		const threshold = clampThreshold(config.toolGuard.threshold);
 
-		const probability = await judgeToolCall(
+		// Stage 1. A missing policy file counts as a stage 1 failure.
+		const stage1 = await runStage(
 			ctx,
-			policy,
 			event.toolName,
-			event.input,
+			input,
 			config.toolGuard,
+			1,
+			async () =>
+				policy === undefined ? undefined : judgeToolCall(ctx, policy, event.toolName, event.input, config.toolGuard),
+			() => failureText(ctx, config.toolGuard, event.toolName, policy === undefined),
 		);
-		if (probability === undefined) {
-			const model = ctx.modelRegistry.findOfType(
-				"classifier",
-				config.toolGuard.provider,
-				config.toolGuard.model,
-			);
-			if (model) warnOnce(ctx, `Tool guard could not get a classification for ${event.toolName}.`);
-			else
-				warnOnce(
-					ctx,
-					`Tool guard is idle: no classifier ${config.toolGuard.provider}/${config.toolGuard.model} is available.`,
-				);
-			return;
-		}
-
-		if (probability < clampThreshold(config.toolGuard.threshold)) return;
+		if (stage1.kind === "stop") return stage1.value;
+		if (stage1.probability < threshold) return;
 
 		// The first check flagged the call. Review it against the transcript before the window opens.
 		const transcript = clipTranscript(
@@ -433,32 +642,34 @@ export default function registerToolGuard(pi: ExtensionAPI): void {
 				text: `${event.toolName} ${formatToolInput(event.input)}`,
 			}),
 		);
-		const reviewed = await reviewToolCall(
-			ctx,
-			policy,
-				event.toolName,
-			event.input,
-			transcript,
-			config.toolGuard,
-		);
-		if (reviewed === undefined) return;
-		if (reviewed < clampThreshold(config.toolGuard.threshold)) return;
-
-		if (ctx.mode !== "tui" || !ctx.ui?.custom) {
-			warnOnce(ctx, `Tool guard cannot show the approval window for ${event.toolName}. The call is allowed.`);
-			return;
-		}
-
-		const decision = await askUser(
+		const stage2 = await runStage(
 			ctx,
 			event.toolName,
-			sanitizeText(formatToolInput(event.input)).text,
-			reviewed,
+			input,
+			config.toolGuard,
+			2,
+			async () =>
+				policy === undefined
+					? undefined
+					: reviewToolCall(ctx, policy, event.toolName, event.input, transcript, config.toolGuard),
+			() => failureText(ctx, config.toolGuard, event.toolName, policy === undefined),
 		);
+		if (stage2.kind === "stop") return stage2.value;
+		if (stage2.probability < threshold) return;
+
+		const headed = isHeaded(ctx);
+		if (headed ? config.toolGuard.headedFlag === "warn" : config.toolGuard.headlessFlag === "warn") {
+			warnOnce(ctx, `Tool guard flagged ${event.toolName} and allowed the call without asking.`);
+			return;
+		}
+		if (headed ? config.toolGuard.headedFlag === "abort" : config.toolGuard.headlessFlag === "abort") {
+			return denyCall(ctx);
+		}
+
+		const decision = await askUser(ctx, event.toolName, input, stage2.probability);
 		if (decision === "accept") return;
 
 		// Stop the run. Queued messages return to the editor.
-		setTimeout(() => ctx.abort(), 0);
-		return { block: true, reason: DENIED_TEXT };
+		return denyCall(ctx);
 	});
 }

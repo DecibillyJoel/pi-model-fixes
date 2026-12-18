@@ -73,7 +73,12 @@ The default block:
     "question": "",
     "criteria": { "true": "", "false": "" },
     "transcriptQuestion": "",
-    "transcriptCriteria": { "true": "", "false": "" }
+    "transcriptCriteria": { "true": "", "false": "" },
+    "stage1Failure": "warn",
+    "stage2Failure": "warn",
+    "headedFlag": "prompt",
+    "headlessFailure": "warn",
+    "headlessFlag": "warn"
   }
 }
 ```
@@ -179,7 +184,20 @@ When stage 1 flags the call, stage 2 asks the same classifier whether the call o
 
 The policy file is `<agent dir>/AGENTS.md`. The guard uses `PI_CODING_AGENT_DIR` as the agent directory when the variable exists. Otherwise it uses `~/.pi/agent`. The guard reads the file once per session.
 
-The extension calls the classifier through pi's model registry for each tool call. Each call costs money. The guard fails open. A missing classifier, a failed classification, a timeout, a missing policy file or no approval window allows the call. The guard reports one warning. A stage 2 failure allows the call.
+The extension calls the classifier through pi's model registry for each tool call. Each call costs money. The failure settings decide what happens when a check cannot run.
+
+A failed classification, a timeout, a missing classifier and a missing policy file count as a stage failure. The guard acts as follows:
+
+| Action | What the guard does |
+| --- | --- |
+| `warn` | It allows the call and shows one warning. |
+| `prompt` | It opens a window with three actions: Accept, Deny and Retry check. Retry runs the same stage again. Escape denies. |
+| `deny` | It blocks the call and stops the run. |
+| `abort` | It blocks the call and stops the run. |
+
+With a user interface, `stage1Failure` and `stage2Failure` apply to their own stage. `headedFlag` applies when both stages flag the call. `prompt` opens the approval window, `warn` allows the call with one warning, and `abort` blocks the call.
+
+Without a user interface, `headlessFailure` applies to a stage failure and `headlessFlag` applies when both stages flag the call. The three headed settings do not apply.
 
 ```json
 "toolGuard": {
@@ -202,6 +220,11 @@ The extension calls the classifier through pi's model registry for each tool cal
 | `criteria` | The stage 1 `true` and `false` criteria text. An empty side uses the built-in text. |
 | `transcriptQuestion` | The stage 2 classifier question. An empty string uses the built-in text. |
 | `transcriptCriteria` | The stage 2 `true` and `false` criteria text. An empty side uses the built-in text. |
+| `stage1Failure` | What the guard does when stage 1 cannot run. `warn`, `prompt` or `deny`. Default `warn`. |
+| `stage2Failure` | What the guard does when stage 2 cannot run. `warn`, `prompt` or `deny`. Default `warn`. |
+| `headedFlag` | What a session with a user interface does when both stages flag the call. `prompt`, `warn` or `abort`. Default `prompt`. |
+| `headlessFailure` | What a session without a user interface does when a stage cannot run. `warn` or `abort`. Default `warn`. |
+| `headlessFlag` | What a session without a user interface does when both stages flag the call. `warn` or `abort`. Default `warn`. |
 
 The window shows the tool name, the violation probability and the tool input as JSON. The body of the input has a fixed viewport of 3 to 20 lines. Use `pageUp` and `pageDown` to scroll, and `home` and `end` to jump. The mouse wheel also scrolls in fullscreen mode.
 
@@ -213,7 +236,7 @@ The guard runs for every provider. It reads the `modelFixes` settings on each to
 
 ## Reasoning replay fix
 
-pi replays session history without server state. A gateway that validates reasoning items rejects a replayed tool-call turn when that turn has no non-empty `reasoning_text` item. The gateway returns `400 missing_tool_call_reasoning`.
+pi replays session history without server state. A gateway that checks reasoning items rejects a replayed tool-call turn when that turn has no non-empty `reasoning_text` item. The gateway returns `400 missing_tool_call_reasoning`.
 
 A reasoning model sometimes emits a tool call without reasoning tokens. That turn has no reasoning item. Every retry, resume or steer then sends the same items and fails again.
 

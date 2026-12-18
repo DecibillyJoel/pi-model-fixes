@@ -5,6 +5,9 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import {
 	DEFAULT_CONFIG,
+	HEADED_FLAG_VALUES,
+	HEADLESS_VALUES,
+	STAGE_FAILURE_VALUES,
 	loadConfig,
 	saveConfig,
 	type ClassifierCriteria,
@@ -114,6 +117,18 @@ async function editEnabled(
 	const picked = await ctx.ui.select(title, ["on", "off"]);
 	if (picked === undefined) return undefined;
 	return picked === "on";
+}
+
+/** Pick one value from a fixed list. */
+async function editOption<T extends string>(
+	ctx: ExtensionCommandContext,
+	title: string,
+	values: readonly T[],
+	current: T,
+): Promise<T | undefined> {
+	const picked = await ctx.ui.select(title, [...values]);
+	if (picked === undefined) return undefined;
+	return (values as readonly string[]).includes(picked) ? (picked as T) : undefined;
 }
 
 async function editNumberValue(
@@ -237,6 +252,11 @@ async function editToolGuard(
 			value: "transcript-criteria",
 			label: `Transcript criteria: true ${clip(guard.transcriptCriteria.true, 24)} | false ${clip(guard.transcriptCriteria.false, 24)}`,
 		},
+		{ value: "stage1-failure", label: `Stage 1 failure: ${guard.stage1Failure}` },
+		{ value: "stage2-failure", label: `Stage 2 failure: ${guard.stage2Failure}` },
+		{ value: "headed-flag", label: `Headed flag: ${guard.headedFlag}` },
+		{ value: "headless-failure", label: `Headless failure: ${guard.headlessFailure}` },
+		{ value: "headless-flag", label: `Headless flag: ${guard.headlessFlag}` },
 		{ value: "back", label: "Back" },
 	];
 	let current = guard;
@@ -279,6 +299,21 @@ async function editToolGuard(
 		} else if (choice === "transcript-criteria") {
 			const value = await editCriteria(ctx, "Tool guard transcript criteria", current.transcriptCriteria);
 			if (value) current = { ...current, transcriptCriteria: value };
+		} else if (choice === "stage1-failure") {
+			const value = await editOption(ctx, "Stage 1 failure", STAGE_FAILURE_VALUES, current.stage1Failure);
+			if (value !== undefined) current = { ...current, stage1Failure: value };
+		} else if (choice === "stage2-failure") {
+			const value = await editOption(ctx, "Stage 2 failure", STAGE_FAILURE_VALUES, current.stage2Failure);
+			if (value !== undefined) current = { ...current, stage2Failure: value };
+		} else if (choice === "headed-flag") {
+			const value = await editOption(ctx, "Headed flag", HEADED_FLAG_VALUES, current.headedFlag);
+			if (value !== undefined) current = { ...current, headedFlag: value };
+		} else if (choice === "headless-failure") {
+			const value = await editOption(ctx, "Headless failure", HEADLESS_VALUES, current.headlessFailure);
+			if (value !== undefined) current = { ...current, headlessFailure: value };
+		} else if (choice === "headless-flag") {
+			const value = await editOption(ctx, "Headless flag", HEADLESS_VALUES, current.headlessFlag);
+			if (value !== undefined) current = { ...current, headlessFlag: value };
 		}
 		config = { ...config, toolGuard: current };
 		await saveConfig(config);
@@ -322,7 +357,7 @@ export function summaryText(config: ModelFixesConfig): string {
 	return [
 		"Model fixes",
 		`Stop guard: ${onOff(config.stopGuard.enabled)} (${modelLabel(config.stopGuard.provider, config.stopGuard.model)}, max ${config.stopGuard.maxContinuations} continuations)`,
-		`Tool guard: ${onOff(config.toolGuard.enabled)} (${modelLabel(config.toolGuard.provider, config.toolGuard.model)}, threshold ${config.toolGuard.threshold}, timeout ${config.toolGuard.timeoutMs} ms)`,
+		`Tool guard: ${onOff(config.toolGuard.enabled)} (${modelLabel(config.toolGuard.provider, config.toolGuard.model)}, threshold ${config.toolGuard.threshold}, timeout ${config.toolGuard.timeoutMs} ms, stage 1 failure ${config.toolGuard.stage1Failure}, stage 2 failure ${config.toolGuard.stage2Failure}, headed flag ${config.toolGuard.headedFlag}, headless failure ${config.toolGuard.headlessFailure}, headless flag ${config.toolGuard.headlessFlag})`,
 		`Image guard: ${onOff(config.imageGuard.enabled)} (max request bytes ${config.imageGuard.maxRequestBytes})`,
 	].join("\n");
 }

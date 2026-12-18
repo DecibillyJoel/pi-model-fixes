@@ -72,6 +72,25 @@ export interface ImageGuardConfig {
 	maxRequestBytes: number;
 }
 
+/** Values for the stage 1 failure action. */
+export const STAGE_FAILURE_VALUES = ["warn", "prompt", "deny"] as const;
+/** Values for the headed flag action. */
+export const HEADED_FLAG_VALUES = ["prompt", "warn", "abort"] as const;
+/** Values for the headless actions. */
+export const HEADLESS_VALUES = ["warn", "abort"] as const;
+
+/** What the guard does when a stage cannot run. */
+export type StageFailure = (typeof STAGE_FAILURE_VALUES)[number];
+/** What the guard does when a headed session flags the call. */
+export type HeadedFlag = (typeof HEADED_FLAG_VALUES)[number];
+/** What the guard does when a headless session flags the call or fails. */
+export type HeadlessAction = (typeof HEADLESS_VALUES)[number];
+
+/** Read one option value from a fixed list, else the fallback. */
+function option<T extends string>(value: unknown, values: readonly T[], fallback: T): T {
+	return typeof value === "string" && (values as readonly string[]).includes(value) ? (value as T) : fallback;
+}
+
 /** Provider and model the tool guard asks, its prompt texts, and when it asks the user. */
 export interface ToolGuardConfig {
 	enabled: boolean;
@@ -83,6 +102,11 @@ export interface ToolGuardConfig {
 	criteria: ClassifierCriteria;
 	transcriptQuestion: string;
 	transcriptCriteria: ClassifierCriteria;
+	stage1Failure: StageFailure;
+	stage2Failure: StageFailure;
+	headedFlag: HeadedFlag;
+	headlessFailure: HeadlessAction;
+	headlessFlag: HeadlessAction;
 }
 
 export interface ModelFixesConfig {
@@ -116,6 +140,11 @@ export const DEFAULT_CONFIG: ModelFixesConfig = {
 		criteria: { ...TOOL_GUARD_CRITERIA },
 		transcriptQuestion: TOOL_GUARD_TRANSCRIPT_QUESTION,
 		transcriptCriteria: { ...TOOL_GUARD_TRANSCRIPT_CRITERIA },
+		stage1Failure: "warn",
+		stage2Failure: "warn",
+		headedFlag: "prompt",
+		headlessFailure: "warn",
+		headlessFlag: "warn",
 	},
 };
 
@@ -183,6 +212,11 @@ export async function loadConfig(): Promise<ModelFixesConfig> {
 			criteria: criteria(tool?.criteria, DEFAULT_CONFIG.toolGuard.criteria),
 			transcriptQuestion: text(tool?.transcriptQuestion, DEFAULT_CONFIG.toolGuard.transcriptQuestion),
 			transcriptCriteria: criteria(tool?.transcriptCriteria, DEFAULT_CONFIG.toolGuard.transcriptCriteria),
+			stage1Failure: option(tool?.stage1Failure, STAGE_FAILURE_VALUES, DEFAULT_CONFIG.toolGuard.stage1Failure),
+			stage2Failure: option(tool?.stage2Failure, STAGE_FAILURE_VALUES, DEFAULT_CONFIG.toolGuard.stage2Failure),
+			headedFlag: option(tool?.headedFlag, HEADED_FLAG_VALUES, DEFAULT_CONFIG.toolGuard.headedFlag),
+			headlessFailure: option(tool?.headlessFailure, HEADLESS_VALUES, DEFAULT_CONFIG.toolGuard.headlessFailure),
+			headlessFlag: option(tool?.headlessFlag, HEADLESS_VALUES, DEFAULT_CONFIG.toolGuard.headlessFlag),
 		},
 	});
 }

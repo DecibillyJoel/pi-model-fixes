@@ -288,3 +288,135 @@ test("a stage 2 failure allows the call", async () => {
 	assert.equal(await call(host), undefined);
 	assert.equal(rendered.length, 0);
 });
+
+function writeToolGuardSettings(extra: Record<string, unknown>): void {
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({
+			modelFixes: {
+				stopGuard: { provider: "openrouter", model: "~typesafe/jev-latest" },
+				toolGuard: { provider: "openrouter", model: "~typesafe/jev-latest", ...extra },
+			},
+		}),
+	);
+}
+
+const BASE_SETTINGS = {
+	modelFixes: {
+		stopGuard: { provider: "openrouter", model: "~typesafe/jev-latest" },
+		toolGuard: { provider: "openrouter", model: "~typesafe/jev-latest" },
+	},
+};
+
+test("stage1Failure deny blocks the call when the classifier fails", async () => {
+	writeToolGuardSettings({ stage1Failure: "deny" });
+	const host = makeHost({ stopReason: "error" });
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.equal(host.aborts, 1);
+});
+
+test("stage1Failure prompt opens the failure window and retry re-runs the check", async () => {
+	writeToolGuardSettings({ stage1Failure: "prompt" });
+	const rendered: string[] = [];
+	// First classification fails, the retry clears the call below the threshold.
+	let attempt = 0;
+	const host = makeHost({ probability: 0.1, rendered, keys: ["\u001b[B", "\u001b[B", "\r"] });
+	const registry = (host.ctx as { modelRegistry: { classify: unknown } }).modelRegistry;
+	registry.classify = async () => {
+		attempt += 1;
+		return attempt === 1
+			? { stopReason: "error", answers: {} }
+			: { stopReason: "stop", answers: { policy_violation: { type: "bool", probability: 0.1 } } };
+	};
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.equal(result, undefined);
+	assert.equal(rendered.length, 1);
+	assert.ok(rendered[0].includes("Retry check"));
+	assert.equal(attempt, 2);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.equal(host.aborts, 0);
+});
+
+test("stage1Failure prompt with Deny blocks the call", async () => {
+	writeToolGuardSettings({ stage1Failure: "prompt" });
+	const host = makeHost({ stopReason: "error", keys: ["\r"] });
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+});
+
+test("stage2Failure deny blocks the call when stage 2 fails", async () => {
+	writeToolGuardSettings({ stage2Failure: "deny" });
+	let attempt = 0;
+	const host = makeHost({ probabilities: [0.9, 0.9] });
+	const registry = (host.ctx as { modelRegistry: { classify: unknown } }).modelRegistry;
+	registry.classify = async () => {
+		attempt += 1;
+		return attempt === 1
+			? { stopReason: "stop", answers: { policy_violation: { type: "bool", probability: 0.9 } } }
+			: { stopReason: "error", answers: {} };
+	};
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+});
+
+test("stage2Failure prompt opens the failure window for stage 2", async () => {
+	writeToolGuardSettings({ stage2Failure: "prompt" });
+	const rendered: string[] = [];
+	let attempt = 0;
+	const host = makeHost({ probabilities: [0.9, 0.9], rendered, keys: ["\u001b[B", "\r"] });
+	const registry = (host.ctx as { modelRegistry: { classify: unknown } }).modelRegistry;
+	registry.classify = async () => {
+		attempt += 1;
+		if (attempt === 2) return { stopReason: "error", answers: {} };
+		return { stopReason: "stop", answers: { policy_violation: { type: "bool", probability: 0.9 } } };
+	};
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.equal(result, undefined);
+	assert.equal(rendered.length, 1);
+	assert.ok(rendered[0].includes("stage 2"));
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.equal(host.aborts, 0);
+});
+
+test("headedFlag abort blocks a flagged call without a window", async () => {
+	writeToolGuardSettings({ headedFlag: "abort" });
+	const rendered: string[] = [];
+	const host = makeHost({ probabilities: [0.9, 0.9], rendered });
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+	assert.equal(rendered.length, 0);
+});
+
+test("headedFlag warn allows a flagged call without a window", async () => {
+	writeToolGuardSettings({ headedFlag: "warn" });
+	const rendered: string[] = [];
+	const host = makeHost({ probabilities: [0.9, 0.9], rendered });
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.equal(result, undefined);
+	assert.equal(rendered.length, 0);
+});
+
+test("headlessFlag abort blocks a flagged call in a headless session", async () => {
+	writeToolGuardSettings({ headlessFlag: "abort" });
+	const host = makeHost({ probabilities: [0.9, 0.9], mode: "print" });
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+});
+
+test("headlessFailure abort blocks a call when the check fails in a headless session", async () => {
+	writeToolGuardSettings({ headlessFailure: "abort" });
+	const host = makeHost({ stopReason: "error", mode: "print" });
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.deepEqual(result, { block: true, reason: guard.DENIED_TEXT });
+});
