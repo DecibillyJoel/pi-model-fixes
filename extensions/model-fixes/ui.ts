@@ -87,14 +87,13 @@ export async function pickModel(
 		getAvailableOfType?: (type: string) => Promise<readonly { provider: string; id: string }[]>;
 		getModelsOfType?: (type: string) => readonly { provider: string; id: string }[];
 	};
-	try {
-		if (typeof registry.getAvailableOfType === "function") {
+	if (typeof registry.getAvailableOfType === "function") {
+		try {
 			models = await registry.getAvailableOfType("classifier");
+		} catch {
+			models = [];
 		}
-	} catch {
-		models = [];
-	}
-	if (models.length === 0 && typeof registry.getModelsOfType === "function") {
+	} else if (typeof registry.getModelsOfType === "function") {
 		models = registry.getModelsOfType("classifier");
 	}
 	const picked = await selectRow(ctx, title, classifierRows(models));

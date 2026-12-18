@@ -126,6 +126,27 @@ test("the stop guard model picker takes an available classifier model", async ()
 	assert.equal(saved.stopGuard.provider, "openrouter");
 });
 
+test("an empty available list offers no catalog rows", async () => {
+	resetSettings();
+	const offered: string[][] = [];
+	const ctx = makeCtx(
+		["Stop guard", "Model: (not set)", "Custom model…", "Back", "Done"],
+		["openrouter/typesafe/jev-1.14"],
+		[],
+		offered,
+		[],
+		[],
+	);
+	Object.assign(ctx.modelRegistry, {
+		getModelsOfType: () => [{ provider: "openrouter", id: "catalog/jev-latest" }],
+	});
+	await ui.runModelFixesCommand(ctx as never);
+	const picker = offered.find((options) => options.includes("Custom model…"));
+	assert.deepEqual(picker, ["Custom model…"]);
+	const saved = await config.loadConfig();
+	assert.equal(saved.stopGuard.model, "typesafe/jev-1.14");
+});
+
 test("a custom model reference is parsed and saved", async () => {
 	resetSettings();
 	const ctx = makeCtx(
