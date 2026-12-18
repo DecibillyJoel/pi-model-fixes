@@ -305,11 +305,11 @@ function thinkingSignaturesAreJson(msg: AnyMessage & { content: ContentBlock[] }
 	});
 }
 
-/** Whether every signed thinking block is a Responses `{type:"reasoning"}` item. */
+/** Whether every signed thinking block is a Responses item with `reasoning_text`. */
 function thinkingSignaturesAreResponsesItems(msg: AnyMessage & { content: ContentBlock[] }): boolean {
 	return msg.content.every((block) => {
 		if (block.type !== "thinking" || !block.thinkingSignature) return true;
-		return isResponsesReasoningItem(parseJsonSignature(block.thinkingSignature));
+		return hasResponsesReasoningText(parseJsonSignature(block.thinkingSignature));
 	});
 }
 

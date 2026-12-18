@@ -112,12 +112,14 @@ export async function pickModel(
 }
 
 /** Save the menu config and report a write error without closing the menu. */
-async function saveMenuConfig(ctx: ExtensionCommandContext, config: ModelFixesConfig): Promise<void> {
+async function saveMenuConfig(ctx: ExtensionCommandContext, config: ModelFixesConfig): Promise<boolean> {
 	try {
 		await saveConfig(config);
+		return true;
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		ctx.ui.notify(`Could not save settings: ${message}`, "error");
+		ctx.ui.notify(`Could not save settings: ${message} The change was not applied.`, "warning");
+		return false;
 	}
 }
 
@@ -186,13 +188,14 @@ async function editTextValue(
 	ctx: ExtensionCommandContext,
 	title: string,
 	current: string,
+	fallback: string,
 ): Promise<string | undefined> {
 	const edited = await ctx.ui.editor(title, current);
 	if (edited === undefined) return undefined;
 	const trimmed = edited.trim();
 	if (!trimmed) {
 		ctx.ui.notify("Text cleared. The default text applies.", "info");
-		return "";
+		return fallback;
 	}
 	return trimmed;
 }
@@ -201,6 +204,7 @@ async function editCriteria(
 	ctx: ExtensionCommandContext,
 	title: string,
 	current: ClassifierCriteria,
+	fallback: ClassifierCriteria,
 ): Promise<ClassifierCriteria | undefined> {
 	const rows: ListRow[] = [
 		{ value: "true", label: `true: ${clip(current.true)}` },
@@ -210,7 +214,7 @@ async function editCriteria(
 	const picked = await selectRow(ctx, title, rows);
 	if (picked === undefined || picked === "back") return undefined;
 	const side = picked === "true" ? "true" : "false";
-	const edited = await editTextValue(ctx, `${title} (${side})`, current[side]);
+	const edited = await editTextValue(ctx, `${title} (${side})`, current[side], fallback[side]);
 	if (edited === undefined) return undefined;
 	return { ...current, [side]: edited };
 }
@@ -220,6 +224,7 @@ async function editStopGuard(
 	config: ModelFixesConfig,
 ): Promise<ModelFixesConfig> {
 	let current: StopGuardConfig = config.stopGuard;
+	let clearOverride = false;
 	const rows = (): ListRow[] => [
 		{ value: "enabled", label: `Enabled: ${onOff(current.enabled)}` },
 		{ value: "model", label: `Model: ${modelLabel(current.provider, current.model)}` },
@@ -234,7 +239,9 @@ async function editStopGuard(
 	while (true) {
 		const choice = await selectRow(ctx, "Stop guard", rows());
 		if (choice === undefined || choice === "back") return { ...config, stopGuard: current };
+		const previous = current;
 		const before = JSON.stringify(current);
+		clearOverride = false;
 		if (choice === "enabled") {
 			const value = await editEnabled(ctx, "Stop guard enabled", current.enabled);
 			if (value !== undefined) current = { ...current, enabled: value };
@@ -242,7 +249,7 @@ async function editStopGuard(
 			const picked = await pickModel(ctx, "Stop guard classifier", modelLabel(current.provider, current.model));
 			if (picked) {
 				current = { ...current, provider: picked.provider, model: picked.model };
-				clearClassifierOverride("stopGuard", sessionKey(ctx));
+				clearOverride = true;
 			}
 		} else if (choice === "max") {
 			const value = await editNumberValue(
@@ -257,21 +264,41 @@ async function editStopGuard(
 			const value = await editTimeoutValue(ctx, "Stop guard timeout in milliseconds", current.timeoutMs);
 			if (value !== undefined) current = { ...current, timeoutMs: value };
 		} else if (choice === "question") {
-			const value = await editTextValue(ctx, "Stop guard question", current.question);
+			const value = await editTextValue(
+				ctx,
+				"Stop guard question",
+				current.question,
+				DEFAULT_CONFIG.stopGuard.question,
+			);
 			if (value !== undefined) current = { ...current, question: value };
 		} else if (choice === "criteria") {
-			const value = await editCriteria(ctx, "Stop guard criteria", current.criteria);
+			const value = await editCriteria(
+				ctx,
+				"Stop guard criteria",
+				current.criteria,
+				DEFAULT_CONFIG.stopGuard.criteria,
+			);
 			if (value) current = { ...current, criteria: value };
 		} else if (choice === "nudge") {
-			const value = await editTextValue(ctx, "Stop guard nudge", current.nudge);
+			const value = await editTextValue(ctx, "Stop guard nudge", current.nudge, DEFAULT_CONFIG.stopGuard.nudge);
 			if (value !== undefined) current = { ...current, nudge: value };
 		} else if (choice === "guideline") {
-			const value = await editTextValue(ctx, "Stop guard guideline", current.guideline);
+			const value = await editTextValue(
+				ctx,
+				"Stop guard guideline",
+				current.guideline,
+				DEFAULT_CONFIG.stopGuard.guideline,
+			);
 			if (value !== undefined) current = { ...current, guideline: value };
 		}
 		if (JSON.stringify(current) !== before) {
-			config = { ...config, stopGuard: current };
-			await saveMenuConfig(ctx, config);
+			const next = { ...config, stopGuard: current };
+			if (await saveMenuConfig(ctx, next)) {
+				config = next;
+				if (clearOverride) clearClassifierOverride("stopGuard", sessionKey(ctx));
+			} else {
+				current = previous;
+			}
 		}
 	}
 }
@@ -281,6 +308,7 @@ async function editToolGuard(
 	config: ModelFixesConfig,
 ): Promise<ModelFixesConfig> {
 	let current: ToolGuardConfig = config.toolGuard;
+	let clearOverride = false;
 	const rows = (): ListRow[] => [
 		{ value: "enabled", label: `Enabled: ${onOff(current.enabled)}` },
 		{ value: "model", label: `Model: ${modelLabel(current.provider, current.model)}` },
@@ -303,7 +331,9 @@ async function editToolGuard(
 	while (true) {
 		const choice = await selectRow(ctx, "Tool guard", rows());
 		if (choice === undefined || choice === "back") return { ...config, toolGuard: current };
+		const previous = current;
 		const before = JSON.stringify(current);
+		clearOverride = false;
 		if (choice === "enabled") {
 			const value = await editEnabled(ctx, "Tool guard enabled", current.enabled);
 			if (value !== undefined) current = { ...current, enabled: value };
@@ -311,7 +341,7 @@ async function editToolGuard(
 			const picked = await pickModel(ctx, "Tool guard classifier", modelLabel(current.provider, current.model));
 			if (picked) {
 				current = { ...current, provider: picked.provider, model: picked.model };
-				clearClassifierOverride("toolGuard", sessionKey(ctx));
+				clearOverride = true;
 			}
 		} else if (choice === "threshold") {
 			const value = await editNumberValue(
@@ -326,16 +356,36 @@ async function editToolGuard(
 			const value = await editTimeoutValue(ctx, "Timeout in milliseconds", current.timeoutMs);
 			if (value !== undefined) current = { ...current, timeoutMs: value };
 		} else if (choice === "question") {
-			const value = await editTextValue(ctx, "Tool guard question", current.question);
+			const value = await editTextValue(
+				ctx,
+				"Tool guard question",
+				current.question,
+				DEFAULT_CONFIG.toolGuard.question,
+			);
 			if (value !== undefined) current = { ...current, question: value };
 		} else if (choice === "criteria") {
-			const value = await editCriteria(ctx, "Tool guard criteria", current.criteria);
+			const value = await editCriteria(
+				ctx,
+				"Tool guard criteria",
+				current.criteria,
+				DEFAULT_CONFIG.toolGuard.criteria,
+			);
 			if (value) current = { ...current, criteria: value };
 		} else if (choice === "transcript-question") {
-			const value = await editTextValue(ctx, "Tool guard transcript question", current.transcriptQuestion);
+			const value = await editTextValue(
+				ctx,
+				"Tool guard transcript question",
+				current.transcriptQuestion,
+				DEFAULT_CONFIG.toolGuard.transcriptQuestion,
+			);
 			if (value !== undefined) current = { ...current, transcriptQuestion: value };
 		} else if (choice === "transcript-criteria") {
-			const value = await editCriteria(ctx, "Tool guard transcript criteria", current.transcriptCriteria);
+			const value = await editCriteria(
+				ctx,
+				"Tool guard transcript criteria",
+				current.transcriptCriteria,
+				DEFAULT_CONFIG.toolGuard.transcriptCriteria,
+			);
 			if (value) current = { ...current, transcriptCriteria: value };
 		} else if (choice === "stage1-failure") {
 			const value = await editOption(ctx, "Stage 1 failure", STAGE_FAILURE_VALUES, current.stage1Failure);
@@ -354,8 +404,13 @@ async function editToolGuard(
 			if (value !== undefined) current = { ...current, headlessFlag: value };
 		}
 		if (JSON.stringify(current) !== before) {
-			config = { ...config, toolGuard: current };
-			await saveMenuConfig(ctx, config);
+			const next = { ...config, toolGuard: current };
+			if (await saveMenuConfig(ctx, next)) {
+				config = next;
+				if (clearOverride) clearClassifierOverride("toolGuard", sessionKey(ctx));
+			} else {
+				current = previous;
+			}
 		}
 	}
 }
@@ -373,6 +428,7 @@ async function editImageGuard(
 	while (true) {
 		const choice = await selectRow(ctx, "Image guard", rows());
 		if (choice === undefined || choice === "back") return { ...config, imageGuard: current };
+		const previous = current;
 		const before = JSON.stringify(current);
 		if (choice === "enabled") {
 			const value = await editEnabled(ctx, "Image guard enabled", current.enabled);
@@ -388,8 +444,9 @@ async function editImageGuard(
 			if (value !== undefined) current = { ...current, maxRequestBytes: value };
 		}
 		if (JSON.stringify(current) !== before) {
-			config = { ...config, imageGuard: current };
-			await saveMenuConfig(ctx, config);
+			const next = { ...config, imageGuard: current };
+			if (await saveMenuConfig(ctx, next)) config = next;
+			else current = previous;
 		}
 	}
 }

@@ -504,6 +504,7 @@ async function runStage(
 		}
 		if (action === "deny" || action === "abort") return { kind: "stop", value: denyCall(ctx) };
 		const outcome = await askFailure(ctx, toolName, input, stage);
+		if (ctx.signal?.aborted) return { kind: "stop", value: undefined };
 		if (outcome === "retry") continue;
 		if (outcome === "accept") return { kind: "stop", value: undefined };
 		return { kind: "stop", value: denyCall(ctx) };
@@ -748,6 +749,7 @@ export default function registerToolGuard(pi: ExtensionAPI): void {
 		}
 
 		const decision = await askUser(ctx, event.toolName, input, stage2.probability);
+		if (ctx.signal?.aborted) return;
 		if (decision === "accept") return;
 
 		// Stop the run. Queued messages return to the editor.

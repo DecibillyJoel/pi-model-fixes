@@ -346,3 +346,59 @@ test("the guard rows show the new model after the picker returns", async () => {
 		"the row list shows the model that the picker returned",
 	);
 });
+
+test("a blank prompt editor on the default text saves nothing", async () => {
+	resetSettings();
+	const ctx = makeCtx(["Stop guard", "Nudge", "Back", "Done"], [], ["   "]);
+	await ui.runModelFixesCommand(ctx as never);
+	assert.equal(existsSync(join(dir, "settings.json")), false);
+});
+
+test("clearing a custom prompt restores the default row and keeps it", async () => {
+	resetSettings({ modelFixes: { stopGuard: { nudge: "Custom nudge." } } });
+	const offered: string[][] = [];
+	const ctx = makeCtx(["Stop guard", "Nudge", "Back", "Done"], [], ["   "], offered);
+	await ui.runModelFixesCommand(ctx as never);
+	const stopRows = offered.filter((rows) => rows.some((row) => row.startsWith("Nudge: ")));
+	const rows = stopRows[stopRows.length - 1];
+	const nudge = rows.find((row) => row.startsWith("Nudge: "));
+	assert.ok(nudge !== undefined && nudge.slice("Nudge: ".length).trim().length > 0);
+	const saved = await config.loadConfig();
+	assert.equal(saved.stopGuard.nudge, config.DEFAULT_CONFIG.stopGuard.nudge);
+});
+
+test("a failed save keeps the menu state and leaves settings untouched", async () => {
+	resetSettings();
+	const broken = "{ not json";
+	writeFileSync(join(dir, "settings.json"), broken);
+	const offered: string[][] = [];
+	const notices: string[] = [];
+	const ctx = makeCtx(["Tool guard", "Enabled", "off", "Back", "Done"], [], [], offered, notices);
+	await ui.runModelFixesCommand(ctx as never);
+	assert.ok(notices.some((line) => line.includes("Could not save settings")));
+	const toolRows = offered.filter((rows) => rows.some((row) => row.startsWith("Enabled: ")));
+	assert.ok(toolRows[toolRows.length - 1].includes("Enabled: on"));
+	assert.equal(readFileSync(join(dir, "settings.json"), "utf8"), broken);
+});
+
+test("a failed save keeps the session classifier override", async () => {
+	resetSettings();
+	const broken = "{ not json";
+	writeFileSync(join(dir, "settings.json"), broken);
+	config.clearClassifierOverrides();
+	config.setClassifierOverride("stopGuard", "openrouter", "~typesafe/jev-latest");
+	try {
+		const ctx = makeCtx([
+			"Stop guard",
+			"Model",
+			"openrouter/typesafe/jev-1.14",
+			"Back",
+			"Done",
+		]);
+		await ui.runModelFixesCommand(ctx as never);
+		const loaded = await config.loadConfig();
+		assert.equal(loaded.stopGuard.model, "~typesafe/jev-latest");
+	} finally {
+		config.clearClassifierOverrides();
+	}
+});

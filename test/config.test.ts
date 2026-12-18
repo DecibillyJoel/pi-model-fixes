@@ -124,3 +124,18 @@ test("saveConfig stores built-in prompt texts as empty strings", async () => {
 	assert.deepEqual(tool.criteria, { true: "", false: "" });
 	assert.deepEqual(tool.transcriptCriteria, { true: "", false: "" });
 });
+
+test("saveConfig rejects a settings file that holds an array", async () => {
+	const raw = "[]";
+	writeFileSync(join(dir, "settings.json"), raw);
+	await assert.rejects(() => saveConfig(DEFAULT_CONFIG));
+	assert.equal(readFileSync(join(dir, "settings.json"), "utf8"), raw);
+});
+
+test("saveConfig rejects a settings file that holds a primitive", async () => {
+	const raw = "42";
+	writeFileSync(join(dir, "settings.json"), raw);
+	await assert.rejects(() => saveConfig(DEFAULT_CONFIG));
+	assert.equal(readFileSync(join(dir, "settings.json"), "utf8"), raw);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({}));
+});

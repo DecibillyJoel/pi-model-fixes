@@ -254,7 +254,10 @@ async function readSettings(): Promise<Record<string, unknown>> {
 		throw error;
 	}
 	const parsed = JSON.parse(raw);
-	return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error("settings.json must contain a JSON object.");
+	}
+	return parsed as Record<string, unknown>;
 }
 
 /** Store a built-in prompt as an empty string so later upgrades still apply. */

@@ -313,3 +313,128 @@ test("discovery waits while provider extensions are still loading", async () => 
 	await host.start({}, ctx);
 	assert.equal(notices.length, 0);
 });
+
+test("session_shutdown cancels a pending discovery poll", async () => {
+	resetSettings({
+		modelFixes: {
+			stopGuard: { provider: "openrouter", model: "missing-model" },
+			toolGuard: { enabled: false },
+		},
+	});
+	const host = makeHost({ available: AVAILABLE });
+	const notices: string[] = [];
+	const ctx = {
+		mode: "print",
+		hasUI: false,
+		ui: { notify: (text: string) => notices.push(text) },
+		modelRegistry: {
+			findOfType: () => undefined,
+			getAvailableOfType: async () => [],
+			getModelsOfType: () => [],
+		},
+	};
+	const started = Date.now();
+	const pending = host.start({}, ctx);
+	setTimeout(() => {
+		void host.shutdown({}, ctx);
+	}, 50);
+	await pending;
+	assert.ok(Date.now() - started < 1000);
+	assert.equal(notices.length, 0);
+});
+
+test("a new session_start cancels the earlier poll and uses the new context", async () => {
+	resetSettings();
+	const notices: string[] = [];
+	const model = { provider: "openrouter", id: "~typesafe/jev-latest" };
+	const staleCtx = {
+		mode: "print",
+		hasUI: false,
+		ui: { notify: (text: string) => notices.push(text) },
+		modelRegistry: {
+			findOfType: () => undefined,
+			getAvailableOfType: async () => [],
+			getModelsOfType: () => [],
+		},
+	};
+	const freshCtx = {
+		mode: "print",
+		hasUI: false,
+		ui: { notify: (text: string) => notices.push(text) },
+		modelRegistry: {
+			findOfType: (type: string, provider: string, id: string) =>
+				type === "classifier" && provider === model.provider && id === model.id
+					? { ...model, api: "typesafe-system-one" }
+					: undefined,
+			getAvailableOfType: async (type: string) => (type === "classifier" ? [model] : []),
+			getModelsOfType: (type: string) => (type === "classifier" ? [model] : []),
+		},
+	};
+	const host = makeHost({ available: AVAILABLE });
+	const started = Date.now();
+	const first = host.start({}, staleCtx);
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	const second = host.start({}, freshCtx);
+	await Promise.all([first, second]);
+	assert.ok(Date.now() - started < 1000);
+	assert.equal(notices.length, 2);
+	assert.ok(notices.every((line) => line.includes("~typesafe/jev-latest")));
+});
+
+test("discovery keeps a model saved during the poll and skips a disabled guard", async () => {
+	resetSettings();
+	const notices: string[] = [];
+	const model = { provider: "openrouter", id: "~typesafe/jev-latest" };
+	let ready = false;
+	setTimeout(() => {
+		writeFileSync(
+			join(dir, "settings.json"),
+			JSON.stringify({
+				modelFixes: {
+					stopGuard: { provider: "openrouter", model: "configured-model" },
+					toolGuard: { enabled: false },
+				},
+			}),
+		);
+		ready = true;
+	}, 100);
+	const ctx = {
+		mode: "print",
+		hasUI: false,
+		ui: { notify: (text: string) => notices.push(text) },
+		modelRegistry: {
+			findOfType: (type: string, provider: string, id: string) =>
+				ready && type === "classifier" && provider === model.provider && id === model.id
+					? { ...model, api: "typesafe-system-one" }
+					: undefined,
+			getAvailableOfType: async (type: string) => (ready && type === "classifier" ? [model] : []),
+			getModelsOfType: (type: string) => (ready && type === "classifier" ? [model] : []),
+		},
+	};
+	const host = makeHost({ available: AVAILABLE });
+	await host.start({}, ctx);
+	assert.equal(notices.length, 0);
+	const stored = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	assert.equal(stored.modelFixes.stopGuard.model, "configured-model");
+	assert.equal(stored.modelFixes.toolGuard.enabled, false);
+});
+
+test("a failed discovery save uses a session override instead of claiming a save", async () => {
+	resetSettings();
+	const broken = "{ not json";
+	writeFileSync(join(dir, "settings.json"), broken);
+	config.clearClassifierOverrides();
+	const host = makeHost({ available: AVAILABLE });
+	try {
+		await host.start({}, host.ctx);
+		assert.ok(host.notices.some((line) => line.includes("were not saved")));
+		assert.ok(!host.notices.some((line) => line.includes("Set it to")));
+		const loaded = await config.loadConfig();
+		assert.equal(loaded.stopGuard.provider, "openrouter");
+		assert.equal(loaded.stopGuard.model, "~typesafe/jev-latest");
+		assert.equal(loaded.toolGuard.model, "~typesafe/jev-latest");
+		assert.equal(readFileSync(join(dir, "settings.json"), "utf8"), broken);
+	} finally {
+		config.clearClassifierOverrides();
+	}
+});

@@ -620,3 +620,34 @@ test("two sessions keep separate policy caches", async () => {
 	writeFileSync(join(dir, "AGENTS.md"), "Do not run destructive commands.\n");
 	guard.clearPolicyCache();
 });
+
+test("an abort during a failure dialog exits without a deny", async () => {
+	writeToolGuardSettings({ stage1Failure: "prompt" });
+	const host = makeHost({ classifier: false });
+	const controller = new AbortController();
+	(host.ctx as { signal?: AbortSignal }).signal = controller.signal;
+	(host.ctx as { ui: { custom: unknown } }).ui.custom = async () => {
+		controller.abort();
+		return "deny";
+	};
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.equal(result, undefined);
+	assert.equal(host.aborts, 0);
+});
+
+test("an abort during the approval dialog exits without a deny", async () => {
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	const host = makeHost({ probabilities: [0.9, 0.9] });
+	const controller = new AbortController();
+	(host.ctx as { signal?: AbortSignal }).signal = controller.signal;
+	(host.ctx as { ui: { custom: unknown } }).ui.custom = async () => {
+		controller.abort();
+		return "deny";
+	};
+	const result = await call(host);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.equal(result, undefined);
+	assert.equal(host.aborts, 0);
+});

@@ -350,3 +350,32 @@ test("the context hook leaves history alone for a non-reasoning target", async (
 	);
 	assert.equal(result, undefined);
 });
+
+test("replaySafeHistory replaces a summary-only item on a cross-API turn targeting Responses", () => {
+	const signature = JSON.stringify({
+		type: "reasoning",
+		summary: [{ type: "summary_text", text: "Check the file." }],
+	});
+	const msg = toolTurn({
+		signature,
+		provider: "anthropic",
+		api: "anthropic-messages",
+		model: "claude-sonnet",
+	});
+	const out = replaySafeHistory([msg], {
+		provider: "openai",
+		api: "openai-responses",
+		id: "gpt-b",
+		reasoning: true,
+	});
+	assert.notEqual(out[0], msg);
+	assert.equal(out[0].api, "openai-responses");
+	const block = out[0].content[0] as { type?: string; thinkingSignature?: string };
+	assert.equal(block.type, "thinking");
+	const parsed = JSON.parse(block.thinkingSignature ?? "null") as {
+		type?: string;
+		content?: Array<{ type?: string; text?: string }>;
+	};
+	assert.equal(parsed.type, "reasoning");
+	assert.ok(parsed.content?.some((entry) => entry.type === "reasoning_text" && (entry.text ?? "").trim()));
+});

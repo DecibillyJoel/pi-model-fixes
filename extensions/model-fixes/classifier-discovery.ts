@@ -123,12 +123,36 @@ function guardViews(config: ModelFixesConfig): GuardView[] {
 const DISCOVERY_ATTEMPTS = 8;
 const DISCOVERY_DELAY_MS = 500;
 
+/** Wait one polling delay, and stop early when discovery is cancelled. */
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+	if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+	if (signal.aborted) return Promise.resolve();
+	return new Promise((resolve) => {
+		let timer: ReturnType<typeof setTimeout>;
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		timer = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 /** Resolve the configured classifier, retrying while provider extensions load. */
-async function missingGuards(ctx: ExtensionContext, guards: GuardView[]): Promise<GuardView[]> {
+async function missingGuards(
+	ctx: ExtensionContext,
+	guards: GuardView[],
+	signal?: AbortSignal,
+): Promise<GuardView[]> {
 	let missing = unresolved(ctx, guards);
 	let waiting = await waitingGuards(ctx, missing);
 	for (let attempt = 1; waiting.length > 0 && attempt < DISCOVERY_ATTEMPTS; attempt += 1) {
-		await new Promise((resolve) => setTimeout(resolve, DISCOVERY_DELAY_MS));
+		if (signal?.aborted) return [];
+		await delay(DISCOVERY_DELAY_MS, signal);
+		if (signal?.aborted) return [];
 		missing = unresolved(ctx, guards);
 		waiting = await waitingGuards(ctx, missing);
 	}
@@ -160,19 +184,28 @@ async function waitingGuards(ctx: ExtensionContext, guards: GuardView[]): Promis
 }
 
 /** Fill every enabled guard that names no model or an unavailable model. */
-export async function discoverClassifiers(ctx: ExtensionContext): Promise<void> {
+export async function discoverClassifiers(ctx: ExtensionContext, signal?: AbortSignal): Promise<void> {
+	const aborted = () => signal?.aborted === true;
 	const session = sessionKey(ctx);
 	clearClassifierOverrides(session);
 	const config = await loadConfig(session);
+	if (aborted()) return;
 	const guards = guardViews(config).filter((guard) => guard.enabled);
 	if (guards.length === 0) return;
 
-	const missing = await missingGuards(ctx, guards);
-	if (missing.length === 0) return;
+	const missing = await missingGuards(ctx, guards, signal);
+	if (aborted() || missing.length === 0) return;
 
 	const candidates = await listCandidates(ctx);
-	const updates: Array<{ key: "stopGuard" | "toolGuard"; provider: string; model: string }> = [];
+	if (aborted()) return;
+	const updates: Array<{
+		key: "stopGuard" | "toolGuard";
+		label: string;
+		provider: string;
+		model: string;
+	}> = [];
 	for (const guard of missing) {
+		if (aborted()) return;
 		const scoped = guard.provider === "" ? candidates : candidates.filter((row) => row.provider === guard.provider);
 		const picked = pickClassifier(scoped);
 		if (picked === undefined) {
@@ -186,8 +219,7 @@ export async function discoverClassifiers(ctx: ExtensionContext): Promise<void> 
 		const label = `${picked.provider}/${picked.id}`;
 		const empty = guard.provider === "" || guard.model === "";
 		if (empty) {
-			updates.push({ key: guard.key, provider: picked.provider, model: picked.id });
-			ctx.ui.notify(`${guard.label} classifier was empty. Set it to ${label}.`, "warning");
+			updates.push({ key: guard.key, label: guard.label, provider: picked.provider, model: picked.id });
 		} else {
 			setClassifierOverride(guard.key, picked.provider, picked.id, session);
 			ctx.ui.notify(
@@ -196,32 +228,82 @@ export async function discoverClassifiers(ctx: ExtensionContext): Promise<void> 
 			);
 		}
 	}
-	if (updates.length > 0) {
-		try {
-			let next: ModelFixesConfig = await loadStoredConfig();
-			for (const update of updates) {
-				if (update.key === "stopGuard") {
-					next = { ...next, stopGuard: { ...next.stopGuard, provider: update.provider, model: update.model } };
-				} else {
-					next = { ...next, toolGuard: { ...next.toolGuard, provider: update.provider, model: update.model } };
-				}
-			}
-			await saveConfig(next);
-		} catch (error) {
+	if (updates.length === 0 || aborted()) return;
+
+	let next: ModelFixesConfig;
+	try {
+		next = await loadStoredConfig();
+	} catch (error) {
+		for (const update of updates) {
+			setClassifierOverride(update.key, update.provider, update.model, session);
+		}
+		ctx.ui.notify(
+			`Classifier settings were not loaded: ${error instanceof Error ? error.message : String(error)}`,
+			"error",
+		);
+		return;
+	}
+	if (aborted()) return;
+
+	// Settings may have changed during the wait. Keep a guard disabled or now configured.
+	const applicable = updates.filter((update) => {
+		const guard = update.key === "stopGuard" ? next.stopGuard : next.toolGuard;
+		return guard.enabled && (guard.provider === "" || guard.model === "");
+	});
+	if (applicable.length === 0) return;
+
+	for (const update of applicable) {
+		if (update.key === "stopGuard") {
+			next = { ...next, stopGuard: { ...next.stopGuard, provider: update.provider, model: update.model } };
+		} else {
+			next = { ...next, toolGuard: { ...next.toolGuard, provider: update.provider, model: update.model } };
+		}
+	}
+	try {
+		await saveConfig(next);
+		for (const update of applicable) {
 			ctx.ui.notify(
-				`Classifier settings were not saved: ${error instanceof Error ? error.message : String(error)}`,
-				"error",
+				`${update.label} classifier was empty. Set it to ${update.provider}/${update.model}.`,
+				"warning",
+			);
+		}
+	} catch (error) {
+		for (const update of applicable) {
+			setClassifierOverride(update.key, update.provider, update.model, session);
+		}
+		ctx.ui.notify(
+			`Classifier settings were not saved: ${error instanceof Error ? error.message : String(error)}`,
+			"error",
+		);
+		for (const update of applicable) {
+			ctx.ui.notify(
+				`${update.label} classifier was empty. Using ${update.provider}/${update.model} for this session.`,
+				"warning",
 			);
 		}
 	}
 }
 
+/** Active discovery runs by session, so shutdown or a new start can cancel them. */
+const activeDiscoveries = new Map<string, AbortController>();
+
 /** Register the session-start discovery hook. */
 export default function registerClassifierDiscovery(pi: ExtensionAPI): void {
 	pi.on("session_start", async (_event, ctx) => {
-		await discoverClassifiers(ctx);
+		const session = sessionKey(ctx);
+		activeDiscoveries.get(session)?.abort();
+		const controller = new AbortController();
+		activeDiscoveries.set(session, controller);
+		try {
+			await discoverClassifiers(ctx, controller.signal);
+		} finally {
+			if (activeDiscoveries.get(session) === controller) activeDiscoveries.delete(session);
+		}
 	});
 	pi.on("session_shutdown", async (_event, ctx) => {
-		clearClassifierOverrides(sessionKey(ctx));
+		const session = sessionKey(ctx);
+		activeDiscoveries.get(session)?.abort();
+		activeDiscoveries.delete(session);
+		clearClassifierOverrides(session);
 	});
 }
