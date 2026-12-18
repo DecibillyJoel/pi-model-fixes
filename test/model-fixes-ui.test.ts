@@ -200,3 +200,21 @@ test("the non-TUI path prints a summary and saves nothing", async () => {
 	assert.match(notices[0], /Tool guard: on/);
 	assert.match(notices[0], /Image guard: on/);
 });
+
+test("the row list filters items as you type", async () => {
+	const list = await import("../extensions/model-fixes/searchable-list.ts");
+	const items = [
+		{ value: "openrouter/~typesafe/jev-latest", label: "openrouter/~typesafe/jev-latest" },
+		{ value: "openrouter/cloudflare/clef", label: "openrouter/cloudflare/clef" },
+		{ value: "openrouter/typesafe/jev-1.14", label: "openrouter/typesafe/jev-1.14" },
+	];
+	assert.deepEqual(
+		list.filterItems(items, "clef").map((item) => item.value),
+		["openrouter/cloudflare/clef"],
+	);
+	assert.deepEqual(
+		list.filterItems(items, "jev").map((item) => item.value).sort(),
+		["openrouter/typesafe/jev-1.14", "openrouter/~typesafe/jev-latest"],
+	);
+	assert.equal(list.filterItems(items, "").length, 3);
+});

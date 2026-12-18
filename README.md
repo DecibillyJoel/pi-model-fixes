@@ -36,7 +36,7 @@ To change the guard settings, run the `/model-fixes` command in pi. The command 
 - `Image guard: on|off` opens the image guard settings: enable switch and max request bytes.
 - `Done` closes the menu.
 
-Each change saves to `~/.pi/agent/settings.json` at once. A prompt with no text restores the default text. The model row opens a picker of the classifier models that your key can reach, plus a `Custom model…` row for a `provider/model` reference. Without a user interface, the command prints the current settings and changes nothing.
+Each change saves to `~/.pi/agent/settings.json` at once. A prompt with no text restores the default text. The model row opens a searchable picker of the classifier models that your key can reach, plus a `Custom model…` row for a `provider/model` reference. Type any part of a model name to filter the list. Without a user interface, the command prints the current settings and changes nothing.
 
 ## Configuration
 

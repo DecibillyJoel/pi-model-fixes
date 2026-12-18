@@ -13,11 +13,9 @@ import {
 	type StopGuardConfig,
 	type ToolGuardConfig,
 } from "./config.js";
+import { searchableList, type ListRow } from "./searchable-list.js";
 
-export interface ListRow {
-	value: string;
-	label: string;
-}
+export type { ListRow };
 
 /** The sentinel row that asks for a typed model reference. */
 export const CUSTOM_MODEL = "__custom_model__";
@@ -68,11 +66,7 @@ async function selectRow(
 	title: string,
 	rows: readonly ListRow[],
 ): Promise<string | undefined> {
-	const labels = rows.map((row) => row.label);
-	const picked = await ctx.ui.select(title, labels);
-	if (picked === undefined) return undefined;
-	const index = labels.indexOf(picked);
-	return index < 0 ? picked : rows[index].value;
+	return searchableList(ctx, title, rows);
 }
 
 /** Pick one classifier model from the catalog, or type a reference. */
