@@ -115,7 +115,7 @@ test("the stop guard model picker takes an available classifier model", async ()
 	resetSettings();
 	const ctx = makeCtx([
 		"Stop guard",
-		"Model: openrouter/~typesafe/jev-latest",
+		"Model: (not set)",
 		"openrouter/typesafe/jev-1.14",
 		"Back",
 		"Done",
@@ -129,7 +129,7 @@ test("the stop guard model picker takes an available classifier model", async ()
 test("a custom model reference is parsed and saved", async () => {
 	resetSettings();
 	const ctx = makeCtx(
-		["Tool guard", "Model: openrouter/~typesafe/jev-latest", "Custom model…", "Back", "Done"],
+		["Tool guard", "Model: (not set)", "Custom model…", "Back", "Done"],
 		["openrouter/cloudflare/clef"],
 	);
 	await ui.runModelFixesCommand(ctx as never);

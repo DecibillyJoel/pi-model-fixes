@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier.startsWith(".") && specifier.endsWith(".js")) {
+			try {
+				return nextResolve(specifier, context);
+			} catch {
+				return nextResolve(`${specifier.slice(0, -3)}.ts`, context);
+			}
+		}
+		return nextResolve(specifier, context);
+	},
+});
+
+const dir = mkdtempSync(join(tmpdir(), "pi-model-fixes-discovery-"));
+process.env.PI_CODING_AGENT_DIR = dir;
+
+const discovery = await import("../extensions/model-fixes/classifier-discovery.ts");
+const config = await import("../extensions/model-fixes/config.ts");
+
+interface Host {
+	start: (event?: unknown, ctx?: unknown) => Promise<unknown>;
+	notices: string[];
+	ctx: unknown;
+}
+
+function makeHost(options: {
+	available?: ReadonlyArray<{ provider: string; id: string }>;
+	models?: ReadonlyArray<{ provider: string; id: string }>;
+}): Host {
+	const host: Host = { start: async () => undefined, notices: [], ctx: undefined };
+	const all = options.available ?? options.models ?? [];
+	const ctx = {
+		mode: "print",
+		hasUI: false,
+		ui: {
+			notify: (text: string) => {
+				host.notices.push(text);
+			},
+		},
+		modelRegistry: {
+			findOfType: (type: string, provider: string, model: string) => {
+				if (type !== "classifier") return undefined;
+				const found = all.find((one) => one.provider === provider && one.id === model);
+				return found ? { ...found, api: "typesafe-system-one" } : undefined;
+			},
+			getAvailableOfType: async (type: string) => (type === "classifier" ? all : []),
+			getModelsOfType: (type: string) => (type === "classifier" ? all : []),
+		},
+	};
+	host.ctx = ctx;
+	const pi = {
+		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => {
+			if (event === "session_start") host.start = handler;
+		},
+	};
+	discovery.default(pi as never);
+	return host;
+}
+
+function resetSettings(value?: unknown): void {
+	rmSync(join(dir, "settings.json"), { force: true });
+	if (value !== undefined) writeFileSync(join(dir, "settings.json"), JSON.stringify(value));
+}
+
+const AVAILABLE = [
+	{ provider: "openrouter", id: "~typesafe/jev-latest" },
+	{ provider: "openrouter", id: "typesafe/jev-1.14" },
+	{ provider: "openrouter", id: "cloudflare/clef" },
+	{ provider: "vercel-ai-gateway", id: "typesafe/jev-latest" },
+	{ provider: "opencode", id: "jev-1.13" },
+	{ provider: "radius", id: "clef" },
+];
+
+test("pickClassifier takes jev-latest first", () => {
+	const picked = discovery.pickClassifier(AVAILABLE);
+	assert.equal(picked.provider, "openrouter");
+	assert.equal(picked.id, "~typesafe/jev-latest");
+});
+
+test("pickClassifier takes any jev when jev-latest is absent", () => {
+	const picked = discovery.pickClassifier([
+		{ provider: "openrouter", id: "cloudflare/clef" },
+		{ provider: "opencode", id: "jev-1.13" },
+	]);
+	assert.equal(picked.id, "jev-1.13");
+});
+
+test("pickClassifier takes any classifier when no jev exists", () => {
+	const picked = discovery.pickClassifier([{ provider: "radius", id: "clef" }]);
+	assert.equal(picked.id, "clef");
+});
+
+test("pickClassifier returns undefined for an empty list", () => {
+	assert.equal(discovery.pickClassifier([]), undefined);
+});
+
+test("an empty classifier setting is discovered, saved, and reported", async () => {
+	resetSettings();
+	const host = makeHost({ available: AVAILABLE });
+	await host.start({}, host.ctx);
+	assert.equal(host.notices.length, 2);
+	assert.match(host.notices[0], /Stop guard classifier was empty/);
+	assert.match(host.notices[0], /openrouter\/~typesafe\/jev-latest/);
+	assert.match(host.notices[1], /Tool guard classifier was empty/);
+	const stored = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	assert.equal(stored.modelFixes.stopGuard.provider, "openrouter");
+	assert.equal(stored.modelFixes.stopGuard.model, "~typesafe/jev-latest");
+	assert.equal(stored.modelFixes.toolGuard.model, "~typesafe/jev-latest");
+});
+
+test("a setup that resolves needs no discovery", async () => {
+	resetSettings({
+		modelFixes: {
+			stopGuard: { provider: "opencode", model: "jev-1.13" },
+			toolGuard: { provider: "radius", model: "clef" },
+		},
+	});
+	const host = makeHost({ available: AVAILABLE });
+	await host.start({}, host.ctx);
+	assert.equal(host.notices.length, 0);
+});
+
+test("a missing model is replaced for the session only and reported as temporary", async () => {
+	resetSettings({
+		modelFixes: {
+			stopGuard: { provider: "openrouter", model: "gone" },
+			toolGuard: { provider: "radius", model: "clef" },
+		},
+	});
+	const before = readFileSync(join(dir, "settings.json"), "utf8");
+	const host = makeHost({ available: AVAILABLE });
+	await host.start({}, host.ctx);
+	assert.equal(host.notices.length, 1);
+	assert.match(host.notices[0], /not found/);
+	assert.match(host.notices[0], /\/model-fixes/);
+	assert.match(host.notices[0], /openrouter\/~typesafe\/jev-latest/);
+	assert.equal(readFileSync(join(dir, "settings.json"), "utf8"), before);
+	const loaded = await config.loadConfig();
+	assert.equal(loaded.stopGuard.provider, "openrouter");
+	assert.equal(loaded.stopGuard.model, "~typesafe/jev-latest");
+	assert.equal(loaded.toolGuard.provider, "radius");
+});
+
+test("no decision model at all leaves the value and says so", async () => {
+	resetSettings();
+	const host = makeHost({ available: [] });
+	await host.start({}, host.ctx);
+	assert.equal(host.notices.length, 2);
+	assert.match(host.notices[0], /no decision model/);
+	assert.match(host.notices[1], /no decision model/);
+	const loaded = await config.loadConfig();
+	assert.equal(loaded.stopGuard.provider, "");
+	assert.equal(loaded.stopGuard.model, "");
+});
+
+test("a disabled guard is left alone", async () => {
+	resetSettings({
+		modelFixes: {
+			stopGuard: { enabled: false },
+			toolGuard: { enabled: false },
+		},
+	});
+	const host = makeHost({ available: AVAILABLE });
+	await host.start({}, host.ctx);
+	assert.equal(host.notices.length, 0);
+});

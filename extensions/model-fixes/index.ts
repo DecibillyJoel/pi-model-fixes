@@ -5,6 +5,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import imageRequestGuard from "./image-guard.js";
+import registerClassifierDiscovery from "./classifier-discovery.js";
 import reasoningReplayFix from "./reasoning-replay-fix.js";
 import registerStopGuard from "./stop-guard.js";
 import registerToolGuard from "./tool-guard.js";
@@ -12,6 +13,7 @@ import { runModelFixesCommand } from "./ui.js";
 
 export default function (pi: ExtensionAPI) {
 	imageRequestGuard(pi);
+	registerClassifierDiscovery(pi);
 	registerStopGuard(pi);
 	registerToolGuard(pi);
 	reasoningReplayFix(pi);

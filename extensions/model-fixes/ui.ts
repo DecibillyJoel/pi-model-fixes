@@ -28,6 +28,7 @@ export function clip(text: string, max = 56): string {
 
 /** Show a provider and model id as `provider/model`. */
 export function modelLabel(provider: string, model: string): string {
+	if (!provider.trim() || !model.trim()) return "(not set)";
 	return `${provider}/${model}`;
 }
 

@@ -52,8 +52,8 @@ The default block:
 "modelFixes": {
   "stopGuard": {
     "enabled": true,
-    "provider": "openrouter",
-    "model": "~typesafe/jev-latest",
+    "provider": "",
+    "model": "",
     "maxContinuations": 50,
     "question": "",
     "criteria": { "true": "", "false": "" },
@@ -66,8 +66,8 @@ The default block:
   },
   "toolGuard": {
     "enabled": true,
-    "provider": "openrouter",
-    "model": "~typesafe/jev-latest",
+    "provider": "",
+    "model": "",
     "threshold": 0.5,
     "timeoutMs": 15000,
     "question": "",
@@ -80,6 +80,30 @@ The default block:
 
 A prompt key with an empty string or a missing key uses the built-in text. The sections below describe the stop guard keys `question`, `criteria`, `nudge` and `guideline`. The tool guard keys `question`, `criteria`, `transcriptQuestion` and `transcriptCriteria` work in the same way.
 
+## Classifier discovery
+
+The classifier settings start empty. On each session start, the extension looks for a classifier model through pi's model registry. The search runs for each guard that is on.
+
+The search takes these steps, in order:
+
+1. A model with the id `jev-latest`, or an id that ends with `/jev-latest`.
+2. A close match for `jev-latest`.
+3. A model with `jev` in the id.
+4. A close match for `jev`.
+5. Any classifier model.
+
+A tie goes to the first provider in this list: `typesafe`, `openrouter`, `vercel-ai-gateway`, `opencode`, `opencode-go`, `radius`. The rest sort by model id.
+
+The extension then acts by the state of the setting:
+
+| State of the setting | What the extension does |
+| --- | --- |
+| The provider or model is empty. | It writes the found model to `settings.json` and shows a warning. |
+| The configured model is not found. | It uses the found model for this session and leaves `settings.json` unchanged. The warning tells you to set a model through `/model-fixes`. |
+| No classifier model is available. | It shows a warning. The guard stays idle. |
+
+The search runs again on each session start, including a reload.
+
 ## Stop guard
 
 The stop guard continues a run that ends on plain text before the work is complete. The guard asks a classifier model to judge the stop as intended or unintended. An intended stop ends the run. An unintended stop requests one more turn.
@@ -89,8 +113,8 @@ The extension calls the classifier through pi's model registry for each text sto
 ```json
 "stopGuard": {
   "enabled": true,
-  "provider": "openrouter",
-  "model": "~typesafe/jev-latest",
+  "provider": "",
+  "model": "",
   "maxContinuations": 50
 }
 ```
@@ -98,8 +122,8 @@ The extension calls the classifier through pi's model registry for each text sto
 | Key | Meaning |
 | --- | --- |
 | `enabled` | Turns the guard on or off. |
-| `provider` | The provider that serves the classifier model. |
-| `model` | The classifier model. |
+| `provider` | The provider that serves the classifier model. An empty string starts classifier discovery. |
+| `model` | The classifier model. An empty string starts classifier discovery. |
 | `maxContinuations` | The most continuations in one user turn. Default 50. Range 1 to 500. The guard clamps a value outside the range to the nearest limit. |
 | `question` | The classifier question for one text stop. An empty string uses the built-in text. |
 | `criteria` | The `true` and `false` criteria text for the question. An empty side uses the built-in text. |
@@ -160,8 +184,8 @@ The extension calls the classifier through pi's model registry for each tool cal
 ```json
 "toolGuard": {
   "enabled": true,
-  "provider": "openrouter",
-  "model": "~typesafe/jev-latest",
+  "provider": "",
+  "model": "",
   "threshold": 0.5,
   "timeoutMs": 15000
 }
@@ -170,8 +194,8 @@ The extension calls the classifier through pi's model registry for each tool cal
 | Key | Meaning |
 | --- | --- |
 | `enabled` | Turns the guard on or off. Default on. |
-| `provider` | The provider that serves the classifier model. |
-| `model` | The classifier model. |
+| `provider` | The provider that serves the classifier model. An empty string starts classifier discovery. |
+| `model` | The classifier model. An empty string starts classifier discovery. |
 | `threshold` | The violation probability at or above which a stage flags the call. Default 0.5. The guard clamps a value outside 0 to 1. Both stages use it. |
 | `timeoutMs` | The limit for one classification, in milliseconds. Default 15000. |
 | `question` | The stage 1 classifier question. An empty string uses the built-in text. |

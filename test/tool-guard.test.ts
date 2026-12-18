@@ -26,6 +26,15 @@ initTheme();
 const dir = mkdtempSync(join(tmpdir(), "pi-model-fixes-tool-guard-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 writeFileSync(join(dir, "AGENTS.md"), "Do not run destructive commands.\n");
+writeFileSync(
+	join(dir, "settings.json"),
+	JSON.stringify({
+		modelFixes: {
+			stopGuard: { provider: "openrouter", model: "~typesafe/jev-latest" },
+			toolGuard: { provider: "openrouter", model: "~typesafe/jev-latest" },
+		},
+	}),
+);
 
 const guard = await import("../extensions/model-fixes/tool-guard.ts");
 
@@ -202,6 +211,15 @@ test("a missing policy file leaves the guard idle", async () => {
 	const host = makeHost({ probability: 0.9 });
 	assert.equal(await call(host), undefined);
 	writeFileSync(join(dir, "AGENTS.md"), "Do not run destructive commands.\n");
+writeFileSync(
+	join(dir, "settings.json"),
+	JSON.stringify({
+		modelFixes: {
+			stopGuard: { provider: "openrouter", model: "~typesafe/jev-latest" },
+			toolGuard: { provider: "openrouter", model: "~typesafe/jev-latest" },
+		},
+	}),
+);
 	guard.clearPolicyCache();
 });
 

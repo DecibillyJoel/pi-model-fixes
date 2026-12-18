@@ -54,7 +54,7 @@ test("saveConfig keeps the other settings keys", async () => {
 	await saveConfig(DEFAULT_CONFIG);
 	const stored = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
 	assert.equal(stored.defaultProvider, "openrouter");
-	assert.equal(stored.modelFixes.stopGuard.provider, "openrouter");
+	assert.equal(stored.modelFixes.stopGuard.provider, "");
 });
 
 test("a blank prompt falls back to the default", async () => {

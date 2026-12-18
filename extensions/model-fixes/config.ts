@@ -94,8 +94,8 @@ export interface ModelFixesConfig {
 export const DEFAULT_CONFIG: ModelFixesConfig = {
 	stopGuard: {
 		enabled: true,
-		provider: "openrouter",
-		model: "~typesafe/jev-latest",
+		provider: "",
+		model: "",
 		maxContinuations: DEFAULT_MAX_CONTINUATIONS,
 		question: STOP_GUARD_QUESTION,
 		criteria: { ...STOP_GUARD_CRITERIA },
@@ -108,8 +108,8 @@ export const DEFAULT_CONFIG: ModelFixesConfig = {
 	},
 	toolGuard: {
 		enabled: true,
-		provider: "openrouter",
-		model: "~typesafe/jev-latest",
+		provider: "",
+		model: "",
 		threshold: DEFAULT_TOOL_GUARD_THRESHOLD,
 		timeoutMs: DEFAULT_TOOL_GUARD_TIMEOUT_MS,
 		question: TOOL_GUARD_QUESTION,
@@ -149,14 +149,14 @@ export async function loadConfig(): Promise<ModelFixesConfig> {
 	try {
 		stored = JSON.parse(await readFile(SETTINGS_PATH, "utf8"));
 	} catch {
-		return DEFAULT_CONFIG;
+		return applyOverrides(DEFAULT_CONFIG);
 	}
 	const block = (stored as { modelFixes?: unknown } | undefined)?.modelFixes;
-	if (!block || typeof block !== "object") return DEFAULT_CONFIG;
+	if (!block || typeof block !== "object") return applyOverrides(DEFAULT_CONFIG);
 	const stop = (block as { stopGuard?: unknown }).stopGuard as Record<string, unknown> | undefined;
 	const image = (block as { imageGuard?: unknown }).imageGuard as Record<string, unknown> | undefined;
 	const tool = (block as { toolGuard?: unknown }).toolGuard as Record<string, unknown> | undefined;
-	return {
+	return applyOverrides({
 		stopGuard: {
 			enabled: flag(stop?.enabled, DEFAULT_CONFIG.stopGuard.enabled),
 			provider: text(stop?.provider, DEFAULT_CONFIG.stopGuard.provider),
@@ -184,7 +184,7 @@ export async function loadConfig(): Promise<ModelFixesConfig> {
 			transcriptQuestion: text(tool?.transcriptQuestion, DEFAULT_CONFIG.toolGuard.transcriptQuestion),
 			transcriptCriteria: criteria(tool?.transcriptCriteria, DEFAULT_CONFIG.toolGuard.transcriptCriteria),
 		},
-	};
+	});
 }
 
 /** Read the whole settings.json object, or an empty object when it is missing. */
@@ -203,4 +203,32 @@ export async function saveConfig(config: ModelFixesConfig): Promise<void> {
 	settings.modelFixes = config;
 	await mkdir(dirname(SETTINGS_PATH), { recursive: true });
 	await writeFile(SETTINGS_PATH, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+}
+
+/** A discovered classifier that applies to this session only. */
+type ClassifierChoice = { provider: string; model: string };
+
+const runtimeOverrides: Partial<Record<"stopGuard" | "toolGuard", ClassifierChoice>> = {};
+
+/** Use one discovered classifier for this session without editing settings.json. */
+export function setClassifierOverride(key: "stopGuard" | "toolGuard", provider: string, model: string): void {
+	runtimeOverrides[key] = { provider, model };
+}
+
+/** Drop every session override. Tests call this between cases. */
+export function clearClassifierOverrides(): void {
+	delete runtimeOverrides.stopGuard;
+	delete runtimeOverrides.toolGuard;
+}
+
+/** Apply session overrides to a merged config. */
+function applyOverrides(config: ModelFixesConfig): ModelFixesConfig {
+	const stop = runtimeOverrides.stopGuard;
+	const tool = runtimeOverrides.toolGuard;
+	if (!stop && !tool) return config;
+	return {
+		...config,
+		stopGuard: stop ? { ...config.stopGuard, ...stop } : config.stopGuard,
+		toolGuard: tool ? { ...config.toolGuard, ...tool } : config.toolGuard,
+	};
 }
