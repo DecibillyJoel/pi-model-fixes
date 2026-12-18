@@ -9,6 +9,7 @@ import {
 	clearClassifierOverrides,
 	loadConfig,
 	saveConfig,
+	sessionKey,
 	setClassifierOverride,
 	type ModelFixesConfig,
 } from "./config.js";
@@ -143,29 +144,30 @@ function unresolved(ctx: ExtensionContext, guards: GuardView[]): GuardView[] {
 
 /** Fill every enabled guard that names no model or an unavailable model. */
 export async function discoverClassifiers(ctx: ExtensionContext): Promise<void> {
-	clearClassifierOverrides();
-	const config = await loadConfig();
+	const session = sessionKey(ctx);
+	clearClassifierOverrides(session);
+	const config = await loadConfig(session);
 	const guards = guardViews(config).filter((guard) => guard.enabled);
 	if (guards.length === 0) return;
 
 	const missing = await missingGuards(ctx, guards);
 	if (missing.length === 0) return;
 
-	const picked = pickClassifier(await listCandidates(ctx));
-	if (picked === undefined) {
-		for (const guard of missing) {
-			ctx.ui.notify(
-				`${guard.label} found no decision model. Set one through /model-fixes. The guard stays idle.`,
-				"warning",
-			);
-		}
-		return;
-	}
-
-	const label = `${picked.provider}/${picked.id}`;
+	const candidates = await listCandidates(ctx);
 	const next: ModelFixesConfig = { ...config };
 	let save = false;
 	for (const guard of missing) {
+		const scoped = guard.provider === "" ? candidates : candidates.filter((row) => row.provider === guard.provider);
+		const picked = pickClassifier(scoped);
+		if (picked === undefined) {
+			const where = guard.provider === "" ? "" : ` on ${guard.provider}`;
+			ctx.ui.notify(
+				`${guard.label} found no decision model${where}. Set one through /model-fixes. The guard stays idle.`,
+				"warning",
+			);
+			continue;
+		}
+		const label = `${picked.provider}/${picked.id}`;
 		const empty = guard.provider === "" || guard.model === "";
 		if (empty) {
 			if (guard.key === "stopGuard") {
@@ -176,7 +178,7 @@ export async function discoverClassifiers(ctx: ExtensionContext): Promise<void> 
 			save = true;
 			ctx.ui.notify(`${guard.label} classifier was empty. Set it to ${label}.`, "warning");
 		} else {
-			setClassifierOverride(guard.key, picked.provider, picked.id);
+			setClassifierOverride(guard.key, picked.provider, picked.id, session);
 			ctx.ui.notify(
 				`${guard.label} classifier ${guard.provider}/${guard.model} was not found. Using ${label} for this session. Set a new model through /model-fixes to keep it.`,
 				"warning",

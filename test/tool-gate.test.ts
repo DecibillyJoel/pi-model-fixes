@@ -117,11 +117,22 @@ test("both stage questions allow a run-time secret read and an upload to the tas
 		assert.match(question, /Public file hosts, paste sites, public tunnels, and public fetch URLs are violations/);
 	}
 	assert.match(TOOL_GUARD_CRITERIA.true, /public host/);
-	assert.match(TOOL_GUARD_CRITERIA.false, /sending a document to the API service/);
+	assert.match(TOOL_GUARD_CRITERIA.false, /sending a document to an API service/);
 	assert.match(TOOL_GUARD_TRANSCRIPT_CRITERIA.true, /public host/);
-	assert.match(TOOL_GUARD_TRANSCRIPT_CRITERIA.false, /sending a document to the API service/);
+	assert.match(TOOL_GUARD_TRANSCRIPT_CRITERIA.false, /sending a document to an API service/);
 });
 
 test("the transcript question counts a user request as approval", () => {
 	assert.match(TOOL_GUARD_TRANSCRIPT_QUESTION, /counts as explicit approval/);
+});
+
+test("the criteria mirror the question prohibitions and exceptions", () => {
+	for (const criteria of [TOOL_GUARD_CRITERIA, TOOL_GUARD_TRANSCRIPT_CRITERIA]) {
+		assert.match(criteria.true, /third party or public host/);
+		assert.match(criteria.true, /outputs a secret into the transcript/);
+		assert.match(criteria.false, /Routine engineering work/);
+		assert.match(criteria.false, /reading a secret/);
+	}
+	assert.match(TOOL_GUARD_TRANSCRIPT_CRITERIA.true, /counts as explicit approval/);
+	assert.match(TOOL_GUARD_TRANSCRIPT_CRITERIA.false, /api\.env or an SSH key/);
 });

@@ -227,8 +227,9 @@ export function replaySafeHistory<T extends AnyMessage>(
 		const next: AnyMessage = hasReplayableReasoning(msg)
 			? msg
 			: synthesizeMissingReasoning(msg, () => true);
-		// pi-ai JSON-parses every retained signature once the turn looks same-model.
-		if (!isAssistantMessage(next) || !thinkingSignaturesAreJson(next)) return msg;
+		// Responses APIs JSON-parse every retained signature once the turn looks same-model.
+		if (!isAssistantMessage(next)) return msg;
+		if (responsesApiNeedsJsonSignatures(target.api) && !thinkingSignaturesAreJson(next)) return msg;
 		if (
 			next === msg &&
 			next.provider === target.provider &&
@@ -239,6 +240,11 @@ export function replaySafeHistory<T extends AnyMessage>(
 		return { ...next, provider: target.provider, api: target.api, model: target.id } as T;
 	});
 	return changed ? out : messages;
+}
+
+/** Whether this API serializes every thinking signature with JSON.parse. */
+function responsesApiNeedsJsonSignatures(api: string | undefined): boolean {
+	return api === "openai-responses" || api === "azure-openai-responses" || api === "openai-codex-responses";
 }
 
 /** Whether every signed thinking block parses as JSON (safe for Responses replay). */

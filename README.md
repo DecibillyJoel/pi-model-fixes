@@ -31,7 +31,7 @@ The four fixes start with pi. They need no command.
 
 To change the guard settings, run the `/model-fixes` command in pi. The command opens a menu:
 
-- `Stop guard: on|off` opens the stop guard settings: enable switch, classifier model, max continuations, question text, criteria text, nudge text, and guideline text.
+- `Stop guard: on|off` opens the stop guard settings: enable switch, classifier model, max continuations, timeout, question text, criteria text, nudge text, and guideline text.
 - `Tool guard: on|off` opens the tool guard settings: enable switch, classifier model, threshold, and timeout. The menu also sets the question text, criteria text, stage 2 question text, and stage 2 criteria text. It also sets five actions: stage 1 failure action, stage 2 failure action, headed flag action, headless failure action, and headless flag action.
 - `Image guard: on|off` opens the image guard settings: enable switch and max request bytes.
 - `Done` closes the menu.
@@ -55,6 +55,7 @@ The default block:
     "provider": "",
     "model": "",
     "maxContinuations": 50,
+    "timeoutMs": 15000,
     "question": "",
     "criteria": { "true": "", "false": "" },
     "nudge": "",
@@ -99,11 +100,14 @@ The search takes these steps, in order:
 
 A tie goes to the first provider in this list: `typesafe`, `openrouter`, `vercel-ai-gateway`, `opencode`, `opencode-go`, `radius`. The rest sort by model id.
 
+When a guard names a provider, the search keeps only models from that provider.
+
 The extension then acts by the state of the setting:
 
 | State of the setting | What the extension does |
 | --- | --- |
-| The provider or model is empty. | It writes the found model to `settings.json` and shows a warning. |
+| The provider or model is empty. | It picks from the configured provider when the guard names one. It writes the found model to `settings.json` and shows a warning. |
+| The configured provider has no classifier model. | It shows a warning and leaves the setting unchanged. The guard stays idle. |
 | The configured model is not found. | It uses the found model for this session and leaves `settings.json` unchanged. The warning tells you to set a model through `/model-fixes`. |
 | No classifier model is available. | It shows a warning. The guard stays idle. |
 
@@ -113,14 +117,15 @@ The search runs again on each session start, including a reload.
 
 The stop guard continues a run that ends on plain text before the work is complete. The guard asks a classifier model to judge the stop as intended or unintended. An intended stop ends the run. An unintended stop requests one more turn.
 
-The extension calls the classifier through pi's model registry for each text stop without `✅`. Each call costs money. The guard fails closed: an error or a missing classifier ends the run.
+The extension calls the classifier through pi's model registry for each text stop without `✅`. Each call costs money. The guard fails closed: an error, a timeout or a missing classifier ends the run.
 
 ```json
 "stopGuard": {
   "enabled": true,
   "provider": "",
   "model": "",
-  "maxContinuations": 50
+  "maxContinuations": 50,
+  "timeoutMs": 15000
 }
 ```
 
@@ -130,6 +135,7 @@ The extension calls the classifier through pi's model registry for each text sto
 | `provider` | The provider that serves the classifier model. An empty string starts classifier discovery. |
 | `model` | The classifier model. An empty string starts classifier discovery. |
 | `maxContinuations` | The most continuations in one user turn. Default 50. Range 1 to 500. The guard clamps a value outside the range to the nearest limit. |
+| `timeoutMs` | The limit for one classification, in milliseconds. Default 15000. Maximum 600000. The guard clamps a larger value to 600000. |
 | `question` | The classifier question for one text stop. An empty string uses the built-in text. |
 | `criteria` | The `true` and `false` criteria text for the question. An empty side uses the built-in text. |
 | `nudge` | The message that the guard sends back to the model when it continues a run. An empty string uses the built-in text. |
@@ -215,7 +221,7 @@ Without a user interface, `headlessFailure` applies to a stage failure and `head
 | `provider` | The provider that serves the classifier model. An empty string starts classifier discovery. |
 | `model` | The classifier model. An empty string starts classifier discovery. |
 | `threshold` | The violation probability at or above which a stage flags the call. Default 0.5. The guard clamps a value outside 0 to 1. Both stages use it. |
-| `timeoutMs` | The limit for one classification, in milliseconds. Default 15000. |
+| `timeoutMs` | The limit for one classification, in milliseconds. Default 15000. Maximum 600000. The menu clamps a larger value to 600000 and warns. |
 | `question` | The stage 1 classifier question. An empty string uses the built-in text. |
 | `criteria` | The stage 1 `true` and `false` criteria text. An empty side uses the built-in text. |
 | `transcriptQuestion` | The stage 2 classifier question. An empty string uses the built-in text. |
@@ -250,7 +256,7 @@ The placeholder text is `(reasoning not captured for this turn)`. Existing item 
 | `message_end` | Replaces the finalized assistant message before tool execution and before persistence. A new turn does not add a defect. |
 | `session_start` | Runs on `resume`, `reload` and `fork`. Scans the stored branch and appends branch-relative `context_edit` entries. The session file on disk then holds the healed turn. |
 
-The fix is provider-agnostic. It acts on the request target, not on the model of the turn. The fix skips a non-reasoning target.
+The fix is provider-agnostic. It acts on the request target, not on the model of the turn. The fix skips a non-reasoning target. It requires JSON signatures only for Responses APIs. Other APIs keep their opaque signature strings.
 
 The `context_edit` entry is idempotent. It preserves earlier edits. The append-only session file is never rewritten.
 
@@ -265,6 +271,7 @@ The `session_start` hook needs internal pi APIs: `context.modelRegistry.find(...
 3. The stop guard warns once when the classifier is missing. The run ends at that stop.
 4. The tool guard warns once per session. The first problem allows the call and later calls run in the same way.
 5. The tool guard stops a denied run with `ctx.abort()`. The queued text moves to the editor and is not lost.
+6. Each guard keys its session state by the session id. Two sessions in one process keep separate warnings, continuation counts, policy caches and classifier fallbacks.
 
 ## Uninstall
 

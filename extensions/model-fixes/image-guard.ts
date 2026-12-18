@@ -20,6 +20,7 @@
  * The transform is idempotent and request-local. Set `modelFixes.imageGuard`
  * `enabled` to false in settings.json to disable it.
  */
+import { createHash } from "node:crypto";
 import { resizeImage } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
@@ -29,6 +30,7 @@ import {
   PROVIDER_MAX_REQUEST_BYTES,
   SAFETY_MARGIN_BYTES,
   loadConfig,
+  sessionKey,
 } from "./config.js";
 
 /** Resize profile: the shared NanoGPT defaults, overridden by the model's own limits. */
@@ -107,11 +109,17 @@ export function utf8ByteLength(text: string): number {
 /** Cache resized results so the same image is not re-encoded on every request. */
 export const resizeCache = new Map<string, { data: string; mimeType: string } | null>();
 
+/** Cache key for one image and profile, using a hash of the full base64 data. */
+export function resizeCacheKey(block: ImageBlock, profile: ResizeProfile): string {
+  const hash = createHash("sha256").update(block.data).digest("hex");
+  return `${block.mimeType}:${block.data.length}:${hash}:${profile.maxWidth}x${profile.maxHeight}:${profile.jpegQuality}:${profile.maxBytes}`;
+}
+
 export async function shrinkImage(
   block: ImageBlock,
   profile: ResizeProfile,
 ): Promise<{ data: string; mimeType: string } | null> {
-  const key = `${block.mimeType}:${block.data.length}:${block.data.slice(0, 64)}:${profile.maxWidth}x${profile.maxHeight}:${profile.jpegQuality}:${profile.maxBytes}`;
+  const key = resizeCacheKey(block, profile);
   if (resizeCache.has(key)) return resizeCache.get(key) ?? null;
   let result: { data: string; mimeType: string } | null = null;
   try {
@@ -128,7 +136,7 @@ export async function shrinkImage(
 
 export default function imageRequestGuard(pi: ExtensionAPI) {
   pi.on("context", async (event, ctx) => {
-    const config = await loadConfig();
+    const config = await loadConfig(sessionKey(ctx));
     if (!config.imageGuard.enabled) return;
     const messages = event.messages as unknown[];
     if (!Array.isArray(messages) || messages.length === 0) return;

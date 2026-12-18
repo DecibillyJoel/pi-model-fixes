@@ -67,6 +67,7 @@ function makeHost(
 		states?: unknown[];
 		questions?: string[];
 		abortThrows?: boolean;
+		sessionId?: string;
 	} = {},
 ): Harness {
 	const host: Harness = {
@@ -106,6 +107,7 @@ function makeHost(
 		},
 		sessionManager: {
 			getBranch: () => options.entries ?? [],
+			...(options.sessionId ? { getSessionId: () => options.sessionId } : {}),
 		},
 		modelRegistry: {
 			findOfType: (type: string, provider: string, model: string) => {
@@ -468,4 +470,49 @@ test("session_start resets the missing-classifier warning", async () => {
 	await host.sessionStart();
 	await call(host);
 	assert.equal(host.notices.length, 2);
+});
+
+test("two sessions keep separate warnings", async () => {
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	writeFileSync(join(dir, "AGENTS.md"), "Do not run destructive commands.\n");
+	guard.clearPolicyCache();
+	const a = makeHost({ classifier: false, sessionId: "tg-warn-a" });
+	const b = makeHost({ classifier: false, sessionId: "tg-warn-b" });
+	await a.sessionStart();
+	await b.sessionStart();
+	await call(a);
+	await call(a);
+	assert.equal(a.notices.length, 1);
+	await call(b);
+	await call(b);
+	assert.equal(b.notices.length, 1);
+	await b.sessionStart();
+	await call(b);
+	assert.equal(b.notices.length, 2);
+	await call(a);
+	assert.equal(a.notices.length, 1);
+});
+
+test("two sessions keep separate policy caches", async () => {
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	guard.clearPolicyCache();
+	writeFileSync(join(dir, "AGENTS.md"), "Policy one.\n");
+	const states: unknown[] = [];
+	const a = makeHost({ probability: 0.1, states, sessionId: "tg-policy-a" });
+	const b = makeHost({ probability: 0.1, states, sessionId: "tg-policy-b" });
+	await a.sessionStart();
+	await b.sessionStart();
+	await call(a);
+	writeFileSync(join(dir, "AGENTS.md"), "Policy two.\n");
+	await b.sessionStart();
+	await call(b);
+	await call(a);
+	await a.sessionStart();
+	await call(a);
+	assert.deepEqual(
+		states.map((state) => (state as { policy: string }).policy.trim()),
+		["Policy one.", "Policy two.", "Policy one.", "Policy two."],
+	);
+	writeFileSync(join(dir, "AGENTS.md"), "Do not run destructive commands.\n");
+	guard.clearPolicyCache();
 });

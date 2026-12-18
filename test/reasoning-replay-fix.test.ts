@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { hasReplayableReasoning } from "../extensions/model-fixes/reasoning-replay-fix.ts";
+import { hasReplayableReasoning, replaySafeHistory } from "../extensions/model-fixes/reasoning-replay-fix.ts";
 
 function turn(signature: string | undefined) {
 	return {
@@ -75,4 +75,77 @@ test("a completions summary-only array is not replayable", () => {
 
 test("an empty array signature is not replayable", () => {
 	assert.equal(hasReplayableReasoning(turn(JSON.stringify([]))), false);
+});
+
+function toolTurn(options: { signature: string; provider: string; api: string; model: string }) {
+	return {
+		role: "assistant",
+		provider: options.provider,
+		api: options.api,
+		model: options.model,
+		content: [
+			{ type: "thinking", thinking: "x", thinkingSignature: options.signature },
+			{ type: "toolCall", id: "call_1", name: "read", arguments: {} },
+		],
+	};
+}
+
+test("replaySafeHistory stamps same-API Anthropic turns with opaque signatures", () => {
+	const msg = toolTurn({
+		signature: "EqQBCgIYAhIM-opaque-anthropic-signature",
+		provider: "anthropic",
+		api: "anthropic-messages",
+		model: "claude-sonnet",
+	});
+	const out = replaySafeHistory([msg], {
+		provider: "anthropic",
+		api: "anthropic-messages",
+		id: "claude-opus",
+		reasoning: true,
+	});
+	assert.notEqual(out[0], msg);
+	assert.equal(out[0].provider, "anthropic");
+	assert.equal(out[0].api, "anthropic-messages");
+	assert.equal(out[0].model, "claude-opus");
+	const block = out[0].content[0] as { thinkingSignature?: string };
+	assert.equal(block.thinkingSignature, "EqQBCgIYAhIM-opaque-anthropic-signature");
+});
+
+test("replaySafeHistory stamps Responses turns with JSON signatures", () => {
+	const signature = JSON.stringify({
+		type: "reasoning",
+		content: [{ type: "reasoning_text", text: "Check the file." }],
+	});
+	const msg = toolTurn({
+		signature,
+		provider: "openai",
+		api: "openai-responses",
+		model: "gpt-a",
+	});
+	const out = replaySafeHistory([msg], {
+		provider: "openai",
+		api: "openai-responses",
+		id: "gpt-b",
+		reasoning: true,
+	});
+	assert.notEqual(out[0], msg);
+	assert.equal(out[0].model, "gpt-b");
+	const block = out[0].content[0] as { thinkingSignature?: string };
+	assert.equal(block.thinkingSignature, signature);
+});
+
+test("replaySafeHistory leaves a Responses turn with a non-JSON signature unstamped", () => {
+	const msg = toolTurn({
+		signature: "opaque-signature",
+		provider: "openai",
+		api: "openai-responses",
+		model: "gpt-a",
+	});
+	const out = replaySafeHistory([msg], {
+		provider: "openai",
+		api: "openai-responses",
+		id: "gpt-b",
+		reasoning: true,
+	});
+	assert.equal(out[0], msg);
 });

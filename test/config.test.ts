@@ -21,7 +21,7 @@ registerHooks({
 const dir = mkdtempSync(join(tmpdir(), "pi-model-fixes-config-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 
-const { DEFAULT_CONFIG, loadConfig, saveConfig } = await import("../extensions/model-fixes/config.ts");
+const { DEFAULT_CONFIG, loadConfig, saveConfig, setClassifierOverride, clearClassifierOverrides } = await import("../extensions/model-fixes/config.ts");
 
 test("defaults carry the prompt texts", () => {
 	assert.ok(DEFAULT_CONFIG.stopGuard.question.length > 0);
@@ -77,4 +77,17 @@ test("one missing criteria side falls back on that side only", async () => {
 		true: "Only true.",
 		false: DEFAULT_CONFIG.toolGuard.criteria.false,
 	});
+});
+
+test("classifier overrides apply only to their session", async () => {
+	await saveConfig(DEFAULT_CONFIG);
+	setClassifierOverride("stopGuard", "openrouter", "fallback-a", "session-a");
+	setClassifierOverride("stopGuard", "openrouter", "fallback-b", "session-b");
+	assert.equal((await loadConfig("session-a")).stopGuard.model, "fallback-a");
+	assert.equal((await loadConfig("session-b")).stopGuard.model, "fallback-b");
+	assert.equal((await loadConfig("session-c")).stopGuard.model, DEFAULT_CONFIG.stopGuard.model);
+	clearClassifierOverrides("session-a");
+	assert.equal((await loadConfig("session-a")).stopGuard.model, DEFAULT_CONFIG.stopGuard.model);
+	assert.equal((await loadConfig("session-b")).stopGuard.model, "fallback-b");
+	clearClassifierOverrides();
 });

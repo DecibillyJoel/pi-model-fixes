@@ -30,10 +30,18 @@ writeFileSync(
 );
 
 const stop = await import("../extensions/model-fixes/stop-guard.ts");
+const config = await import("../extensions/model-fixes/config.ts");
 
 type Handler = (event: Record<string, unknown>, ctx: unknown) => Promise<unknown>;
 
-function makeHost() {
+function makeHost(
+	options: {
+		sessionId?: string;
+		classifier?: boolean;
+		probability?: number;
+		classify?: (callOptions?: { signal?: AbortSignal }) => Promise<unknown>;
+	} = {},
+) {
 	const notices: string[] = [];
 	const handlers: Record<string, Handler> = {};
 	const ctx = {
@@ -43,8 +51,23 @@ function makeHost() {
 				notices.push(text);
 			},
 		},
+		sessionManager: options.sessionId ? { getSessionId: () => options.sessionId } : undefined,
 		modelRegistry: {
-			findOfType: () => undefined,
+			findOfType: () =>
+				options.classifier
+					? { id: "~typesafe/jev-latest", provider: "openrouter", api: "typesafe-system-one" }
+					: undefined,
+			classify: async (
+				_model: unknown,
+				_request: unknown,
+				callOptions?: { signal?: AbortSignal },
+			) => {
+				if (options.classify) return options.classify(callOptions);
+				return {
+					stopReason: "stop",
+					answers: { intentional_stop: { type: "bool", probability: options.probability ?? 0.9 } },
+				};
+			},
 		},
 	};
 	const pi = {
@@ -66,7 +89,7 @@ function makeHost() {
 			ctx,
 		);
 	const sessionStart = () => handlers.session_start({}, ctx);
-	return { notices, settle, sessionStart };
+	return { notices, settle, sessionStart, ctx };
 }
 
 test("session_start resets the missing-classifier warning", async () => {
@@ -79,4 +102,79 @@ test("session_start resets the missing-classifier warning", async () => {
 	await host.sessionStart();
 	await host.settle();
 	assert.equal(host.notices.length, 2);
+});
+
+test("judgeStop aborts a stalled classifier request after the timeout", async () => {
+	let aborted = false;
+	const host = makeHost({
+		classifier: true,
+		classify: (callOptions) =>
+			new Promise((_resolve, reject) => {
+				callOptions?.signal?.addEventListener(
+					"abort",
+					() => {
+						aborted = true;
+						reject(new Error("aborted"));
+					},
+					{ once: true },
+				);
+			}),
+	});
+	const loaded = await config.loadConfig();
+	const started = Date.now();
+	const result = await stop.judgeStop(host.ctx as never, "Let me check the file.", {
+		...loaded.stopGuard,
+		timeoutMs: 20,
+	});
+	assert.equal(result, undefined);
+	assert.equal(aborted, true);
+	assert.ok(Date.now() - started < 1000);
+});
+
+test("two sessions keep separate warnings", async () => {
+	const a = makeHost({ sessionId: "stop-warn-a" });
+	const b = makeHost({ sessionId: "stop-warn-b" });
+	await a.sessionStart();
+	await b.sessionStart();
+	await a.settle();
+	await a.settle();
+	assert.equal(a.notices.length, 1);
+	await b.settle();
+	await b.settle();
+	assert.equal(b.notices.length, 1);
+	await b.sessionStart();
+	await b.settle();
+	assert.equal(b.notices.length, 2);
+	await a.settle();
+	assert.equal(a.notices.length, 1);
+});
+
+test("two sessions keep separate continuation counts", async () => {
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({
+			modelFixes: {
+				stopGuard: { provider: "openrouter", model: "~typesafe/jev-latest", maxContinuations: 1 },
+			},
+		}),
+	);
+	try {
+		const a = makeHost({ sessionId: "stop-cont-a", classifier: true, probability: 0.1 });
+		const b = makeHost({ sessionId: "stop-cont-b", classifier: true, probability: 0.1 });
+		await a.sessionStart();
+		await b.sessionStart();
+		const firstA = (await a.settle()) as { continue?: boolean } | undefined;
+		assert.equal(firstA?.continue, true);
+		assert.equal(await a.settle(), undefined);
+		const firstB = (await b.settle()) as { continue?: boolean } | undefined;
+		assert.equal(firstB?.continue, true);
+		assert.equal(await b.settle(), undefined);
+	} finally {
+		writeFileSync(
+			join(dir, "settings.json"),
+			JSON.stringify({
+				modelFixes: { stopGuard: { provider: "openrouter", model: "~typesafe/jev-latest" } },
+			}),
+		);
+	}
 });

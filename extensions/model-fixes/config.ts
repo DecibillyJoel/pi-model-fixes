@@ -60,6 +60,7 @@ export interface StopGuardConfig {
 	provider: string;
 	model: string;
 	maxContinuations: number;
+	timeoutMs: number;
 	question: string;
 	criteria: ClassifierCriteria;
 	nudge: string;
@@ -121,6 +122,7 @@ export const DEFAULT_CONFIG: ModelFixesConfig = {
 		provider: "",
 		model: "",
 		maxContinuations: DEFAULT_MAX_CONTINUATIONS,
+		timeoutMs: DEFAULT_TOOL_GUARD_TIMEOUT_MS,
 		question: STOP_GUARD_QUESTION,
 		criteria: { ...STOP_GUARD_CRITERIA },
 		nudge: STOP_GUARD_NUDGE,
@@ -153,6 +155,14 @@ function positive(value: unknown, fallback: number): number {
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.trunc(value) : fallback;
 }
 
+/** The largest accepted classifier timeout in milliseconds. */
+export const MAX_TIMEOUT_MS = 600_000;
+
+/** Clamp one timeout to the range above zero and at most MAX_TIMEOUT_MS. */
+export function clampTimeout(value: unknown, fallback = DEFAULT_TOOL_GUARD_TIMEOUT_MS): number {
+	return Math.min(positive(value, fallback), MAX_TIMEOUT_MS);
+}
+
 /** A non-empty string, else the fallback. */
 function text(value: unknown, fallback: string): string {
 	return typeof value === "string" && value.trim() ? value.trim() : fallback;
@@ -172,20 +182,20 @@ function criteria(value: unknown, fallback: ClassifierCriteria): ClassifierCrite
 	};
 }
 
-/** Read the `modelFixes` block of settings.json, merged over the defaults. */
-export async function loadConfig(): Promise<ModelFixesConfig> {
+/** Read one merged config from settings.json without session overrides. */
+async function readStoredConfig(): Promise<ModelFixesConfig> {
 	let stored: unknown;
 	try {
 		stored = JSON.parse(await readFile(SETTINGS_PATH, "utf8"));
 	} catch {
-		return applyOverrides(DEFAULT_CONFIG);
+		return DEFAULT_CONFIG;
 	}
 	const block = (stored as { modelFixes?: unknown } | undefined)?.modelFixes;
-	if (!block || typeof block !== "object") return applyOverrides(DEFAULT_CONFIG);
+	if (!block || typeof block !== "object") return DEFAULT_CONFIG;
 	const stop = (block as { stopGuard?: unknown }).stopGuard as Record<string, unknown> | undefined;
 	const image = (block as { imageGuard?: unknown }).imageGuard as Record<string, unknown> | undefined;
 	const tool = (block as { toolGuard?: unknown }).toolGuard as Record<string, unknown> | undefined;
-	return applyOverrides({
+	return {
 		stopGuard: {
 			enabled: flag(stop?.enabled, DEFAULT_CONFIG.stopGuard.enabled),
 			provider: text(stop?.provider, DEFAULT_CONFIG.stopGuard.provider),
@@ -193,6 +203,7 @@ export async function loadConfig(): Promise<ModelFixesConfig> {
 			maxContinuations: clampContinuationLimit(
 				stop?.maxContinuations ?? DEFAULT_CONFIG.stopGuard.maxContinuations,
 			),
+			timeoutMs: clampTimeout(stop?.timeoutMs, DEFAULT_CONFIG.stopGuard.timeoutMs),
 			question: text(stop?.question, DEFAULT_CONFIG.stopGuard.question),
 			criteria: criteria(stop?.criteria, DEFAULT_CONFIG.stopGuard.criteria),
 			nudge: text(stop?.nudge, DEFAULT_CONFIG.stopGuard.nudge),
@@ -207,7 +218,7 @@ export async function loadConfig(): Promise<ModelFixesConfig> {
 			provider: text(tool?.provider, DEFAULT_CONFIG.toolGuard.provider),
 			model: text(tool?.model, DEFAULT_CONFIG.toolGuard.model),
 			threshold: clampThreshold(tool?.threshold, DEFAULT_CONFIG.toolGuard.threshold),
-			timeoutMs: positive(tool?.timeoutMs, DEFAULT_CONFIG.toolGuard.timeoutMs),
+			timeoutMs: clampTimeout(tool?.timeoutMs, DEFAULT_CONFIG.toolGuard.timeoutMs),
 			question: text(tool?.question, DEFAULT_CONFIG.toolGuard.question),
 			criteria: criteria(tool?.criteria, DEFAULT_CONFIG.toolGuard.criteria),
 			transcriptQuestion: text(tool?.transcriptQuestion, DEFAULT_CONFIG.toolGuard.transcriptQuestion),
@@ -218,7 +229,17 @@ export async function loadConfig(): Promise<ModelFixesConfig> {
 			headlessFailure: option(tool?.headlessFailure, HEADLESS_VALUES, DEFAULT_CONFIG.toolGuard.headlessFailure),
 			headlessFlag: option(tool?.headlessFlag, HEADLESS_VALUES, DEFAULT_CONFIG.toolGuard.headlessFlag),
 		},
-	});
+	};
+}
+
+/** Read the `modelFixes` block of settings.json, merged over the defaults. */
+export async function loadConfig(session = DEFAULT_SESSION_KEY): Promise<ModelFixesConfig> {
+	return applyOverrides(await readStoredConfig(), session);
+}
+
+/** Read the stored settings without any session-only classifier override. */
+export async function loadStoredConfig(): Promise<ModelFixesConfig> {
+	return readStoredConfig();
 }
 
 /** Read the whole settings.json object, or an empty object when it is missing. */
@@ -242,23 +263,44 @@ export async function saveConfig(config: ModelFixesConfig): Promise<void> {
 /** A discovered classifier that applies to this session only. */
 type ClassifierChoice = { provider: string; model: string };
 
-const runtimeOverrides: Partial<Record<"stopGuard" | "toolGuard", ClassifierChoice>> = {};
+/** Session key used when no session manager id is available. */
+export const DEFAULT_SESSION_KEY = "default";
 
-/** Use one discovered classifier for this session without editing settings.json. */
-export function setClassifierOverride(key: "stopGuard" | "toolGuard", provider: string, model: string): void {
-	runtimeOverrides[key] = { provider, model };
+/** Read a stable session key from an extension context. */
+export function sessionKey(ctx: { sessionManager?: { getSessionId?: () => string } } | undefined): string {
+	try {
+		const id = ctx?.sessionManager?.getSessionId?.();
+		return typeof id === "string" && id.length > 0 ? id : DEFAULT_SESSION_KEY;
+	} catch {
+		return DEFAULT_SESSION_KEY;
+	}
 }
 
-/** Drop every session override. Tests call this between cases. */
-export function clearClassifierOverrides(): void {
-	delete runtimeOverrides.stopGuard;
-	delete runtimeOverrides.toolGuard;
+const runtimeOverrides = new Map<string, Partial<Record<"stopGuard" | "toolGuard", ClassifierChoice>>>();
+
+/** Use one discovered classifier for this session without editing settings.json. */
+export function setClassifierOverride(
+	key: "stopGuard" | "toolGuard",
+	provider: string,
+	model: string,
+	session = DEFAULT_SESSION_KEY,
+): void {
+	const entry = runtimeOverrides.get(session) ?? {};
+	entry[key] = { provider, model };
+	runtimeOverrides.set(session, entry);
+}
+
+/** Drop session overrides. With no session, drop every session override. */
+export function clearClassifierOverrides(session?: string): void {
+	if (session === undefined) runtimeOverrides.clear();
+	else runtimeOverrides.delete(session);
 }
 
 /** Apply session overrides to a merged config. */
-function applyOverrides(config: ModelFixesConfig): ModelFixesConfig {
-	const stop = runtimeOverrides.stopGuard;
-	const tool = runtimeOverrides.toolGuard;
+function applyOverrides(config: ModelFixesConfig, session: string): ModelFixesConfig {
+	const overrides = runtimeOverrides.get(session);
+	const stop = overrides?.stopGuard;
+	const tool = overrides?.toolGuard;
 	if (!stop && !tool) return config;
 	return {
 		...config,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -186,6 +186,39 @@ test("the image guard byte limit is saved", async () => {
 	await ui.runModelFixesCommand(ctx as never);
 	const saved = await config.loadConfig();
 	assert.equal(saved.imageGuard.maxRequestBytes, 3000000);
+});
+
+test("a timeout above the maximum is clamped and warns", async () => {
+	resetSettings();
+	const notices: string[] = [];
+	const ctx = makeCtx(["Tool guard", "Timeout: 15000 ms", "Back", "Done"], ["2147483648"], [], [], notices);
+	await ui.runModelFixesCommand(ctx as never);
+	const saved = await config.loadConfig();
+	assert.equal(saved.toolGuard.timeoutMs, 600000);
+	assert.ok(notices.some((line) => line.includes("Timeout clamped to 600000 ms.")));
+});
+
+test("a session classifier override is not written by an unrelated save", async () => {
+	resetSettings();
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({
+			modelFixes: {
+				stopGuard: { provider: "openrouter", model: "configured-model" },
+			},
+		}),
+	);
+	config.clearClassifierOverrides();
+	config.setClassifierOverride("stopGuard", "openrouter", "~typesafe/jev-latest");
+	try {
+		const ctx = makeCtx(["Image guard", "Enabled", "off", "Back", "Done"]);
+		await ui.runModelFixesCommand(ctx as never);
+	} finally {
+		config.clearClassifierOverrides();
+	}
+	const stored = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	assert.equal(stored.modelFixes.stopGuard.provider, "openrouter");
+	assert.equal(stored.modelFixes.stopGuard.model, "configured-model");
 });
 
 test("the non-TUI path prints a summary and saves nothing", async () => {

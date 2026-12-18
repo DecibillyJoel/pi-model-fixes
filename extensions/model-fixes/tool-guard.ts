@@ -30,7 +30,7 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { AGENT_DIR, loadConfig, type ToolGuardConfig } from "./config.js";
+import { AGENT_DIR, loadConfig, sessionKey, type ToolGuardConfig } from "./config.js";
 import {
 	clipTranscript,
 	clampThreshold,
@@ -51,8 +51,21 @@ export const TOOL_GUARD_CUSTOM_TYPE = "model-fixes-tool-guard";
 /** Text the tool returns to the model when the user denies a call. */
 export const DENIED_TEXT = "Denied: the user rejected this tool call. Nothing ran.";
 
-let warned = false;
-let policyCache: string | undefined;
+interface ToolGuardSessionState {
+	warned: boolean;
+}
+
+const sessionStates = new Map<string, ToolGuardSessionState>();
+const policyCache = new Map<string, string>();
+
+function stateFor(session: string): ToolGuardSessionState {
+	let state = sessionStates.get(session);
+	if (!state) {
+		state = { warned: false };
+		sessionStates.set(session, state);
+	}
+	return state;
+}
 
 /** Remove escape sequences and control characters that a terminal would obey. */
 const ANSI_SEQUENCE = /(?:\x1b\[|\u009b)[0-9;]*[A-Za-z]/g;
@@ -72,26 +85,30 @@ function codeFence(body: string): string {
 
 /** Report a guard problem once per session. */
 function warnOnce(ctx: ExtensionContext, text: string): void {
-	if (warned) return;
-	warned = true;
+	const state = stateFor(sessionKey(ctx));
+	if (state.warned) return;
+	state.warned = true;
 	if (ctx.hasUI) ctx.ui.notify(text, "info");
 	else console.error(text);
 }
 
 /** Read the global policy file once and keep it for the session. */
-export async function loadPolicy(): Promise<string | undefined> {
-	if (policyCache !== undefined) return policyCache;
+export async function loadPolicy(session = "default"): Promise<string | undefined> {
+	const cached = policyCache.get(session);
+	if (cached !== undefined) return cached;
 	try {
-		policyCache = await readFile(POLICY_PATH, "utf8");
-		return policyCache;
+		const text = await readFile(POLICY_PATH, "utf8");
+		policyCache.set(session, text);
+		return text;
 	} catch {
 		return undefined;
 	}
 }
 
-/** Clear the cached policy. The tests call this after they write a new file. */
-export function clearPolicyCache(): void {
-	policyCache = undefined;
+/** Clear the cached policy. With no session, clear every session cache. */
+export function clearPolicyCache(session?: string): void {
+	if (session === undefined) policyCache.clear();
+	else policyCache.delete(session);
 }
 
 /** Read the classifier answers and return the violation probability. */
@@ -618,17 +635,19 @@ async function askFailure(
 }
 
 export default function registerToolGuard(pi: ExtensionAPI): void {
-	pi.on("session_start", async () => {
-		clearPolicyCache();
-		warned = false;
+	pi.on("session_start", async (_event, ctx) => {
+		const session = sessionKey(ctx);
+		clearPolicyCache(session);
+		sessionStates.delete(session);
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
 		// The checker stays enabled by default. One bad configuration keeps the checker on.
-		const config = await loadConfig();
+		const session = sessionKey(ctx);
+		const config = await loadConfig(session);
 		if (!config.toolGuard.enabled) return;
 
-		const policy = await loadPolicy();
+		const policy = await loadPolicy(session);
 		const input = sanitizeText(formatToolInput(event.input)).text;
 		const threshold = clampThreshold(config.toolGuard.threshold);
 

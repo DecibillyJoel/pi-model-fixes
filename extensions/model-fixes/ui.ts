@@ -7,8 +7,9 @@ import {
 	DEFAULT_CONFIG,
 	HEADED_FLAG_VALUES,
 	HEADLESS_VALUES,
+	MAX_TIMEOUT_MS,
 	STAGE_FAILURE_VALUES,
-	loadConfig,
+	loadStoredConfig,
 	saveConfig,
 	type ClassifierCriteria,
 	type ImageGuardConfig,
@@ -150,6 +151,26 @@ async function editNumberValue(
 	return parsed;
 }
 
+async function editTimeoutValue(
+	ctx: ExtensionCommandContext,
+	title: string,
+	current: number,
+): Promise<number | undefined> {
+	const value = await editNumberValue(
+		ctx,
+		title,
+		current,
+		(candidate) => Number.isInteger(candidate) && candidate > 0,
+		"Timeout must be a whole number above zero.",
+	);
+	if (value === undefined) return undefined;
+	if (value > MAX_TIMEOUT_MS) {
+		ctx.ui.notify(`Timeout clamped to ${MAX_TIMEOUT_MS} ms.`, "warning");
+		return MAX_TIMEOUT_MS;
+	}
+	return value;
+}
+
 async function editTextValue(
 	ctx: ExtensionCommandContext,
 	title: string,
@@ -192,6 +213,7 @@ async function editStopGuard(
 		{ value: "enabled", label: `Enabled: ${onOff(current.enabled)}` },
 		{ value: "model", label: `Model: ${modelLabel(current.provider, current.model)}` },
 		{ value: "max", label: `Max continuations: ${current.maxContinuations}` },
+		{ value: "timeout", label: `Timeout: ${current.timeoutMs} ms` },
 		{ value: "question", label: `Question: ${clip(current.question)}` },
 		{ value: "criteria", label: `Criteria: true ${clip(current.criteria.true, 24)} | false ${clip(current.criteria.false, 24)}` },
 		{ value: "nudge", label: `Nudge: ${clip(current.nudge)}` },
@@ -216,6 +238,9 @@ async function editStopGuard(
 				"Max continuations must be a whole number from 1 to 500.",
 			);
 			if (value !== undefined) current = { ...current, maxContinuations: value };
+		} else if (choice === "timeout") {
+			const value = await editTimeoutValue(ctx, "Stop guard timeout in milliseconds", current.timeoutMs);
+			if (value !== undefined) current = { ...current, timeoutMs: value };
 		} else if (choice === "question") {
 			const value = await editTextValue(ctx, "Stop guard question", current.question);
 			if (value !== undefined) current = { ...current, question: value };
@@ -277,13 +302,7 @@ async function editToolGuard(
 			);
 			if (value !== undefined) current = { ...current, threshold: value };
 		} else if (choice === "timeout") {
-			const value = await editNumberValue(
-				ctx,
-				"Timeout in milliseconds",
-				current.timeoutMs,
-				(candidate) => Number.isInteger(candidate) && candidate > 0,
-				"Timeout must be a whole number above zero.",
-			);
+			const value = await editTimeoutValue(ctx, "Timeout in milliseconds", current.timeoutMs);
 			if (value !== undefined) current = { ...current, timeoutMs: value };
 		} else if (choice === "question") {
 			const value = await editTextValue(ctx, "Tool guard question", current.question);
@@ -361,7 +380,7 @@ export function summaryText(config: ModelFixesConfig): string {
 
 /** Run the /model-fixes command. */
 export async function runModelFixesCommand(ctx: ExtensionCommandContext): Promise<void> {
-	let config = await loadConfig();
+	let config = await loadStoredConfig();
 	if (!ctx.hasUI) {
 		ctx.ui.notify(summaryText(config));
 		return;

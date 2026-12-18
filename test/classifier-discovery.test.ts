@@ -115,6 +115,28 @@ test("an empty classifier setting is discovered, saved, and reported", async () 
 	assert.equal(stored.modelFixes.toolGuard.model, "~typesafe/jev-latest");
 });
 
+test("a configured provider is preserved when only the model is empty", async () => {
+	resetSettings({
+		modelFixes: {
+			stopGuard: { provider: "openrouter", model: "" },
+			toolGuard: { provider: "radius", model: "clef" },
+		},
+	});
+	const host = makeHost({
+		available: [
+			{ provider: "typesafe", id: "jev-latest" },
+			{ provider: "openrouter", id: "~typesafe/jev-latest" },
+			{ provider: "radius", id: "clef" },
+		],
+	});
+	await host.start({}, host.ctx);
+	assert.equal(host.notices.length, 1);
+	assert.match(host.notices[0], /openrouter\/~typesafe\/jev-latest/);
+	const stored = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	assert.equal(stored.modelFixes.stopGuard.provider, "openrouter");
+	assert.equal(stored.modelFixes.stopGuard.model, "~typesafe/jev-latest");
+});
+
 test("a setup that resolves needs no discovery", async () => {
 	resetSettings({
 		modelFixes: {

@@ -8,7 +8,7 @@
  * the stored provider credential is used and no key is read from a file.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { loadConfig, type StopGuardConfig } from "./config.js";
+import { loadConfig, sessionKey, type StopGuardConfig } from "./config.js";
 import {
 	clampContinuationLimit,
 	INTENTIONAL_STOP_THRESHOLD,
@@ -28,8 +28,21 @@ export const STOP_GUARD_CUSTOM_TYPE = "model-fixes-stop-guard";
 /** Longest transcript prefix sent to the classifier. */
 export const STATE_LIMIT = 4000;
 
-let continuations = 0;
-let warned = false;
+interface StopGuardSessionState {
+	continuations: number;
+	warned: boolean;
+}
+
+const sessionStates = new Map<string, StopGuardSessionState>();
+
+function stateFor(session: string): StopGuardSessionState {
+	let state = sessionStates.get(session);
+	if (!state) {
+		state = { continuations: 0, warned: false };
+		sessionStates.set(session, state);
+	}
+	return state;
+}
 
 /** The parts of an assistant message the gate reads. */
 export interface AssistantMessageLike {
@@ -52,9 +65,9 @@ export function lastAssistantMessage(
 }
 
 /** Report a guard problem once per session. */
-function warnOnce(ctx: ExtensionContext, text: string): void {
-	if (warned) return;
-	warned = true;
+function warnOnce(ctx: ExtensionContext, state: StopGuardSessionState, text: string): void {
+	if (state.warned) return;
+	state.warned = true;
 	if (ctx.hasUI) ctx.ui.notify(text, "info");
 	else console.error(text);
 }
@@ -67,37 +80,52 @@ export async function judgeStop(
 ): Promise<number | undefined> {
 	const model = ctx.modelRegistry.findOfType("classifier", config.provider, config.model);
 	if (!model) return undefined;
-	const result = await ctx.modelRegistry.classify(model, {
-		state: { text: text.slice(0, STATE_LIMIT) },
-		questions: {
-			intentional_stop: {
-				type: "bool",
-				instructions: config.question,
-				criteria: { true: config.criteria.true, false: config.criteria.false },
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), config.timeoutMs);
+	try {
+		const result = await ctx.modelRegistry.classify(
+			model,
+			{
+				state: { text: text.slice(0, STATE_LIMIT) },
+				questions: {
+					intentional_stop: {
+						type: "bool",
+						instructions: config.question,
+						criteria: { true: config.criteria.true, false: config.criteria.false },
+					},
+				},
 			},
-		},
-	});
-	if (result.stopReason !== "stop") return undefined;
-	return readsIntentionalStop(result);
+			{ signal: controller.signal },
+		);
+		if (result.stopReason !== "stop") return undefined;
+		return readsIntentionalStop(result);
+	} catch {
+		return undefined;
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 export default function registerStopGuard(pi: ExtensionAPI): void {
-	pi.on("session_start", async () => {
-		warned = false;
+	pi.on("session_start", async (_event, ctx) => {
+		sessionStates.delete(sessionKey(ctx));
 	});
 
-	pi.on("before_agent_start", async (event, _ctx) => {
-		continuations = 0;
-		const config = await loadConfig();
+	pi.on("before_agent_start", async (event, ctx) => {
+		const state = stateFor(sessionKey(ctx));
+		state.continuations = 0;
+		const config = await loadConfig(sessionKey(ctx));
 		if (!config.stopGuard.enabled) return;
 		event.systemPromptOptions.promptGuidelines.push(config.stopGuard.guideline);
 	});
 
 	pi.on("agent_before_settle", async (event, ctx) => {
-		const config = await loadConfig();
+		const session = sessionKey(ctx);
+		const state = stateFor(session);
+		const config = await loadConfig(session);
 		if (!config.stopGuard.enabled) return;
 		const limit = clampContinuationLimit(config.stopGuard.maxContinuations);
-		if (continuations >= limit) return;
+		if (state.continuations >= limit) return;
 		const messages = event.context.llmMessages as unknown as ReadonlyArray<AssistantMessageLike> | undefined;
 		const gate = textStop(lastAssistantMessage(messages));
 		if (!gate.judge) return;
@@ -111,13 +139,14 @@ export default function registerStopGuard(pi: ExtensionAPI): void {
 			if (!model) {
 				warnOnce(
 					ctx,
+					state,
 					`Stop guard is idle: no classifier ${config.stopGuard.provider}/${config.stopGuard.model} is available.`,
 				);
 			}
 			return;
 		}
 		if (probability >= INTENTIONAL_STOP_THRESHOLD) return;
-		continuations += 1;
+		state.continuations += 1;
 		return {
 			entries: [
 				...event.entries,
