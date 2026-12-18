@@ -29,6 +29,15 @@ pi loads the entry point declared under the `pi` key in `package.json`: `extensi
 
 The four fixes start with pi. They need no command.
 
+To change the guard settings, run the `/model-fixes` command in pi. The command opens a menu:
+
+- `Stop guard: on|off` opens the stop guard settings: enable switch, classifier model, max continuations, question text, criteria text, nudge text, and guideline text.
+- `Tool guard: on|off` opens the tool guard settings: enable switch, classifier model, threshold, timeout, question text, criteria text, stage 2 question text, and stage 2 criteria text.
+- `Image guard: on|off` opens the image guard settings: enable switch and max request bytes.
+- `Done` closes the menu.
+
+Each change saves to `~/.pi/agent/settings.json` at once. A prompt with no text restores the default text. The model row opens a picker of the classifier models that your key can reach, plus a `Custom model…` row for a `provider/model` reference. Without a user interface, the command prints the current settings and changes nothing.
+
 ## Configuration
 
 The extension reads and writes the `modelFixes` key in `~/.pi/agent/settings.json`.
@@ -45,7 +54,11 @@ The default block:
     "enabled": true,
     "provider": "openrouter",
     "model": "~typesafe/jev-latest",
-    "maxContinuations": 50
+    "maxContinuations": 50,
+    "question": "",
+    "criteria": { "true": "", "false": "" },
+    "nudge": "",
+    "guideline": ""
   },
   "imageGuard": {
     "enabled": true,
@@ -56,10 +69,16 @@ The default block:
     "provider": "openrouter",
     "model": "~typesafe/jev-latest",
     "threshold": 0.5,
-    "timeoutMs": 15000
+    "timeoutMs": 15000,
+    "question": "",
+    "criteria": { "true": "", "false": "" },
+    "transcriptQuestion": "",
+    "transcriptCriteria": { "true": "", "false": "" }
   }
 }
 ```
+
+A prompt key with an empty string or a missing key uses the built-in text. The sections below describe the stop guard keys `question`, `criteria`, `nudge` and `guideline`. The tool guard keys `question`, `criteria`, `transcriptQuestion` and `transcriptCriteria` work in the same way.
 
 ## Stop guard
 
@@ -82,6 +101,10 @@ The extension calls the classifier through pi's model registry for each text sto
 | `provider` | The provider that serves the classifier model. |
 | `model` | The classifier model. |
 | `maxContinuations` | The most continuations in one user turn. Default 50. Range 1 to 500. The guard clamps a value outside the range to the nearest limit. |
+| `question` | The classifier question for one text stop. An empty string uses the built-in text. |
+| `criteria` | The `true` and `false` criteria text for the question. An empty side uses the built-in text. |
+| `nudge` | The message that the guard sends back to the model when it continues a run. An empty string uses the built-in text. |
+| `guideline` | The line that the guard adds to the system prompt. An empty string uses the built-in text. |
 
 The guard runs for every provider. When the guard is on, the extension adds one line to the system prompt. The line tells the model to end a finished turn with `✅` and never send `✅` while work remains. A message with `✅` ends the run with no classifier call. A new user turn resets the count.
 
@@ -151,6 +174,10 @@ The extension calls the classifier through pi's model registry for each tool cal
 | `model` | The classifier model. |
 | `threshold` | The violation probability at or above which a stage flags the call. Default 0.5. The guard clamps a value outside 0 to 1. Both stages use it. |
 | `timeoutMs` | The limit for one classification, in milliseconds. Default 15000. |
+| `question` | The stage 1 classifier question. An empty string uses the built-in text. |
+| `criteria` | The stage 1 `true` and `false` criteria text. An empty side uses the built-in text. |
+| `transcriptQuestion` | The stage 2 classifier question. An empty string uses the built-in text. |
+| `transcriptCriteria` | The stage 2 `true` and `false` criteria text. An empty side uses the built-in text. |
 
 The window shows the tool name, the violation probability and the tool input as JSON. The body of the input has a fixed viewport of 3 to 20 lines. Use `pageUp` and `pageDown` to scroll, and `home` and `end` to jump. The mouse wheel also scrolls in fullscreen mode.
 

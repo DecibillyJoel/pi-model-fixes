@@ -8,10 +8,24 @@ import imageRequestGuard from "./image-guard.js";
 import reasoningReplayFix from "./reasoning-replay-fix.js";
 import registerStopGuard from "./stop-guard.js";
 import registerToolGuard from "./tool-guard.js";
+import { runModelFixesCommand } from "./ui.js";
 
 export default function (pi: ExtensionAPI) {
 	imageRequestGuard(pi);
 	registerStopGuard(pi);
 	registerToolGuard(pi);
 	reasoningReplayFix(pi);
+	pi.registerCommand("model-fixes", {
+		description: "Configure the stop guard, tool guard, and image guard: switches, models, limits, and prompts",
+		handler: async (_args, ctx) => {
+			try {
+				await runModelFixesCommand(ctx);
+			} catch (error) {
+				ctx.ui.notify(
+					`Model fixes error: ${error instanceof Error ? error.message : String(error)}`,
+					"error",
+				);
+			}
+		},
+	});
 }

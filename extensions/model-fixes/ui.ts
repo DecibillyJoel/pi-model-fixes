@@ -1,0 +1,357 @@
+/**
+ * The /model-fixes configuration menu: guard switches, classifier model
+ * pickers, limits, and prompt texts. Every change saves settings.json.
+ */
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import {
+	DEFAULT_CONFIG,
+	loadConfig,
+	saveConfig,
+	type ClassifierCriteria,
+	type ImageGuardConfig,
+	type ModelFixesConfig,
+	type StopGuardConfig,
+	type ToolGuardConfig,
+} from "./config.js";
+
+export interface ListRow {
+	value: string;
+	label: string;
+}
+
+/** The sentinel row that asks for a typed model reference. */
+export const CUSTOM_MODEL = "__custom_model__";
+
+/** Collapse whitespace and cut a long text for a one-line row label. */
+export function clip(text: string, max = 56): string {
+	const single = text.replace(/\s+/g, " ").trim();
+	return single.length > max ? `${single.slice(0, max - 1)}…` : single;
+}
+
+/** Show a provider and model id as `provider/model`. */
+export function modelLabel(provider: string, model: string): string {
+	return `${provider}/${model}`;
+}
+
+/** Split a `provider/model` reference. Return undefined when it has no model. */
+export function parseModelRef(ref: string): { provider: string; model: string } | undefined {
+	const index = ref.indexOf("/");
+	if (index <= 0 || index >= ref.length - 1) return undefined;
+	const provider = ref.slice(0, index).trim();
+	const model = ref.slice(index + 1).trim();
+	if (!provider || !model) return undefined;
+	return { provider, model };
+}
+
+/** Rows for the classifier model picker, sorted, plus the custom row. */
+export function classifierRows(models: readonly { provider: string; id: string }[]): ListRow[] {
+	const seen = new Set<string>();
+	const rows: ListRow[] = [];
+	for (const model of models) {
+		const value = modelLabel(model.provider, model.id);
+		if (seen.has(value)) continue;
+		seen.add(value);
+		rows.push({ value, label: value });
+	}
+	rows.sort((left, right) => left.label.localeCompare(right.label));
+	rows.push({ value: CUSTOM_MODEL, label: "Custom model…" });
+	return rows;
+}
+
+function onOff(value: boolean): string {
+	return value ? "on" : "off";
+}
+
+/** Show one row list and return the picked value, or undefined on cancel. */
+async function selectRow(
+	ctx: ExtensionCommandContext,
+	title: string,
+	rows: readonly ListRow[],
+): Promise<string | undefined> {
+	const labels = rows.map((row) => row.label);
+	const picked = await ctx.ui.select(title, labels);
+	if (picked === undefined) return undefined;
+	const index = labels.indexOf(picked);
+	return index < 0 ? picked : rows[index].value;
+}
+
+/** Pick one classifier model from the catalog, or type a reference. */
+export async function pickModel(
+	ctx: ExtensionCommandContext,
+	title: string,
+	current: string,
+): Promise<{ provider: string; model: string } | undefined> {
+	let models: readonly { provider: string; id: string }[] = [];
+	const registry = ctx.modelRegistry as unknown as {
+		getAvailableOfType?: (type: string) => Promise<readonly { provider: string; id: string }[]>;
+		getModelsOfType?: (type: string) => readonly { provider: string; id: string }[];
+	};
+	try {
+		if (typeof registry.getAvailableOfType === "function") {
+			models = await registry.getAvailableOfType("classifier");
+		}
+	} catch {
+		models = [];
+	}
+	if (models.length === 0 && typeof registry.getModelsOfType === "function") {
+		models = registry.getModelsOfType("classifier");
+	}
+	const picked = await selectRow(ctx, title, classifierRows(models));
+	if (picked === undefined) return undefined;
+	if (picked === CUSTOM_MODEL) {
+		const typed = await ctx.ui.input(title, current);
+		if (typed === undefined || !typed.trim()) return undefined;
+		const ref = parseModelRef(typed.trim());
+		if (!ref) {
+			ctx.ui.notify(`Model reference must look like provider/model.`, "warning");
+			return undefined;
+		}
+		return ref;
+	}
+	return parseModelRef(picked);
+}
+
+async function editEnabled(
+	ctx: ExtensionCommandContext,
+	title: string,
+	value: boolean,
+): Promise<boolean | undefined> {
+	const picked = await ctx.ui.select(title, ["on", "off"]);
+	if (picked === undefined) return undefined;
+	return picked === "on";
+}
+
+async function editNumberValue(
+	ctx: ExtensionCommandContext,
+	title: string,
+	current: number,
+	accept: (value: number) => boolean,
+	message: string,
+): Promise<number | undefined> {
+	const typed = await ctx.ui.input(title, String(current));
+	if (typed === undefined) return undefined;
+	const trimmed = typed.trim();
+	if (!trimmed) return undefined;
+	const parsed = Number(trimmed);
+	if (!Number.isFinite(parsed) || !accept(parsed)) {
+		ctx.ui.notify(message, "warning");
+		return undefined;
+	}
+	return parsed;
+}
+
+async function editTextValue(
+	ctx: ExtensionCommandContext,
+	title: string,
+	current: string,
+): Promise<string | undefined> {
+	const edited = await ctx.ui.editor(title, current);
+	if (edited === undefined) return undefined;
+	const trimmed = edited.trim();
+	if (!trimmed) {
+		ctx.ui.notify("Text cleared. The default text applies.", "info");
+		return "";
+	}
+	return trimmed;
+}
+
+async function editCriteria(
+	ctx: ExtensionCommandContext,
+	title: string,
+	current: ClassifierCriteria,
+): Promise<ClassifierCriteria | undefined> {
+	const rows: ListRow[] = [
+		{ value: "true", label: `true: ${clip(current.true)}` },
+		{ value: "false", label: `false: ${clip(current.false)}` },
+		{ value: "back", label: "Back" },
+	];
+	const picked = await selectRow(ctx, title, rows);
+	if (picked === undefined || picked === "back") return undefined;
+	const side = picked === "true" ? "true" : "false";
+	const edited = await editTextValue(ctx, `${title} (${side})`, current[side]);
+	if (edited === undefined) return undefined;
+	return { ...current, [side]: edited };
+}
+
+async function editStopGuard(
+	ctx: ExtensionCommandContext,
+	config: ModelFixesConfig,
+): Promise<ModelFixesConfig> {
+	const guard: StopGuardConfig = config.stopGuard;
+	const rows = (): ListRow[] => [
+		{ value: "enabled", label: `Enabled: ${onOff(guard.enabled)}` },
+		{ value: "model", label: `Model: ${modelLabel(guard.provider, guard.model)}` },
+		{ value: "max", label: `Max continuations: ${guard.maxContinuations}` },
+		{ value: "question", label: `Question: ${clip(guard.question)}` },
+		{ value: "criteria", label: `Criteria: true ${clip(guard.criteria.true, 24)} | false ${clip(guard.criteria.false, 24)}` },
+		{ value: "nudge", label: `Nudge: ${clip(guard.nudge)}` },
+		{ value: "guideline", label: `Guideline: ${clip(guard.guideline)}` },
+		{ value: "back", label: "Back" },
+	];
+	let current = guard;
+	while (true) {
+		const choice = await selectRow(ctx, "Stop guard", rows());
+		if (choice === undefined || choice === "back") return { ...config, stopGuard: current };
+		if (choice === "enabled") {
+			const value = await editEnabled(ctx, "Stop guard enabled", current.enabled);
+			if (value !== undefined) current = { ...current, enabled: value };
+		} else if (choice === "model") {
+			const picked = await pickModel(ctx, "Stop guard classifier", modelLabel(current.provider, current.model));
+			if (picked) current = { ...current, provider: picked.provider, model: picked.model };
+		} else if (choice === "max") {
+			const value = await editNumberValue(
+				ctx,
+				"Max continuations (1-500)",
+				current.maxContinuations,
+				(candidate) => Number.isInteger(candidate) && candidate >= 1 && candidate <= 500,
+				"Max continuations must be a whole number from 1 to 500.",
+			);
+			if (value !== undefined) current = { ...current, maxContinuations: value };
+		} else if (choice === "question") {
+			const value = await editTextValue(ctx, "Stop guard question", current.question);
+			if (value !== undefined) current = { ...current, question: value };
+		} else if (choice === "criteria") {
+			const value = await editCriteria(ctx, "Stop guard criteria", current.criteria);
+			if (value) current = { ...current, criteria: value };
+		} else if (choice === "nudge") {
+			const value = await editTextValue(ctx, "Stop guard nudge", current.nudge);
+			if (value !== undefined) current = { ...current, nudge: value };
+		} else if (choice === "guideline") {
+			const value = await editTextValue(ctx, "Stop guard guideline", current.guideline);
+			if (value !== undefined) current = { ...current, guideline: value };
+		}
+		config = { ...config, stopGuard: current };
+		await saveConfig(config);
+	}
+}
+
+async function editToolGuard(
+	ctx: ExtensionCommandContext,
+	config: ModelFixesConfig,
+): Promise<ModelFixesConfig> {
+	const guard: ToolGuardConfig = config.toolGuard;
+	const rows = (): ListRow[] => [
+		{ value: "enabled", label: `Enabled: ${onOff(guard.enabled)}` },
+		{ value: "model", label: `Model: ${modelLabel(guard.provider, guard.model)}` },
+		{ value: "threshold", label: `Threshold: ${guard.threshold}` },
+		{ value: "timeout", label: `Timeout: ${guard.timeoutMs} ms` },
+		{ value: "question", label: `Question: ${clip(guard.question)}` },
+		{ value: "criteria", label: `Criteria: true ${clip(guard.criteria.true, 24)} | false ${clip(guard.criteria.false, 24)}` },
+		{ value: "transcript-question", label: `Transcript question: ${clip(guard.transcriptQuestion)}` },
+		{
+			value: "transcript-criteria",
+			label: `Transcript criteria: true ${clip(guard.transcriptCriteria.true, 24)} | false ${clip(guard.transcriptCriteria.false, 24)}`,
+		},
+		{ value: "back", label: "Back" },
+	];
+	let current = guard;
+	while (true) {
+		const choice = await selectRow(ctx, "Tool guard", rows());
+		if (choice === undefined || choice === "back") return { ...config, toolGuard: current };
+		if (choice === "enabled") {
+			const value = await editEnabled(ctx, "Tool guard enabled", current.enabled);
+			if (value !== undefined) current = { ...current, enabled: value };
+		} else if (choice === "model") {
+			const picked = await pickModel(ctx, "Tool guard classifier", modelLabel(current.provider, current.model));
+			if (picked) current = { ...current, provider: picked.provider, model: picked.model };
+		} else if (choice === "threshold") {
+			const value = await editNumberValue(
+				ctx,
+				"Threshold (0 to 1)",
+				current.threshold,
+				(candidate) => candidate >= 0 && candidate <= 1,
+				"Threshold must be a number from 0 to 1.",
+			);
+			if (value !== undefined) current = { ...current, threshold: value };
+		} else if (choice === "timeout") {
+			const value = await editNumberValue(
+				ctx,
+				"Timeout in milliseconds",
+				current.timeoutMs,
+				(candidate) => Number.isInteger(candidate) && candidate > 0,
+				"Timeout must be a whole number above zero.",
+			);
+			if (value !== undefined) current = { ...current, timeoutMs: value };
+		} else if (choice === "question") {
+			const value = await editTextValue(ctx, "Tool guard question", current.question);
+			if (value !== undefined) current = { ...current, question: value };
+		} else if (choice === "criteria") {
+			const value = await editCriteria(ctx, "Tool guard criteria", current.criteria);
+			if (value) current = { ...current, criteria: value };
+		} else if (choice === "transcript-question") {
+			const value = await editTextValue(ctx, "Tool guard transcript question", current.transcriptQuestion);
+			if (value !== undefined) current = { ...current, transcriptQuestion: value };
+		} else if (choice === "transcript-criteria") {
+			const value = await editCriteria(ctx, "Tool guard transcript criteria", current.transcriptCriteria);
+			if (value) current = { ...current, transcriptCriteria: value };
+		}
+		config = { ...config, toolGuard: current };
+		await saveConfig(config);
+	}
+}
+
+async function editImageGuard(
+	ctx: ExtensionCommandContext,
+	config: ModelFixesConfig,
+): Promise<ModelFixesConfig> {
+	const guard: ImageGuardConfig = config.imageGuard;
+	const rows = (): ListRow[] => [
+		{ value: "enabled", label: `Enabled: ${onOff(guard.enabled)}` },
+		{ value: "bytes", label: `Max request bytes: ${guard.maxRequestBytes}` },
+		{ value: "back", label: "Back" },
+	];
+	let current = guard;
+	while (true) {
+		const choice = await selectRow(ctx, "Image guard", rows());
+		if (choice === undefined || choice === "back") return { ...config, imageGuard: current };
+		if (choice === "enabled") {
+			const value = await editEnabled(ctx, "Image guard enabled", current.enabled);
+			if (value !== undefined) current = { ...current, enabled: value };
+		} else if (choice === "bytes") {
+			const value = await editNumberValue(
+				ctx,
+				"Max request bytes",
+				current.maxRequestBytes,
+				(candidate) => Number.isInteger(candidate) && candidate > 0,
+				"Max request bytes must be a whole number above zero.",
+			);
+			if (value !== undefined) current = { ...current, maxRequestBytes: value };
+		}
+		config = { ...config, imageGuard: current };
+		await saveConfig(config);
+	}
+}
+
+/** One-line summary used when the session has no UI. */
+export function summaryText(config: ModelFixesConfig): string {
+	return [
+		"Model fixes",
+		`Stop guard: ${onOff(config.stopGuard.enabled)} (${modelLabel(config.stopGuard.provider, config.stopGuard.model)}, max ${config.stopGuard.maxContinuations} continuations)`,
+		`Tool guard: ${onOff(config.toolGuard.enabled)} (${modelLabel(config.toolGuard.provider, config.toolGuard.model)}, threshold ${config.toolGuard.threshold}, timeout ${config.toolGuard.timeoutMs} ms)`,
+		`Image guard: ${onOff(config.imageGuard.enabled)} (max request bytes ${config.imageGuard.maxRequestBytes})`,
+	].join("\n");
+}
+
+/** Run the /model-fixes command. */
+export async function runModelFixesCommand(ctx: ExtensionCommandContext): Promise<void> {
+	let config = await loadConfig();
+	if (!ctx.hasUI) {
+		ctx.ui.notify(summaryText(config));
+		return;
+	}
+	while (true) {
+		const rows: ListRow[] = [
+			{ value: "stop-guard", label: `Stop guard: ${onOff(config.stopGuard.enabled)}` },
+			{ value: "tool-guard", label: `Tool guard: ${onOff(config.toolGuard.enabled)}` },
+			{ value: "image-guard", label: `Image guard: ${onOff(config.imageGuard.enabled)}` },
+			{ value: "done", label: "Done" },
+		];
+		const choice = await selectRow(ctx, "Model fixes", rows);
+		if (choice === undefined || choice === "done") return;
+		if (choice === "stop-guard") config = await editStopGuard(ctx, config);
+		else if (choice === "tool-guard") config = await editToolGuard(ctx, config);
+		else if (choice === "image-guard") config = await editImageGuard(ctx, config);
+	}
+}
+
+export { DEFAULT_CONFIG };

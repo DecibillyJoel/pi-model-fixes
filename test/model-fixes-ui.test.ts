@@ -1,0 +1,202 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier.startsWith(".") && specifier.endsWith(".js")) {
+			try {
+				return nextResolve(specifier, context);
+			} catch {
+				return nextResolve(`${specifier.slice(0, -3)}.ts`, context);
+			}
+		}
+		return nextResolve(specifier, context);
+	},
+});
+
+const dir = mkdtempSync(join(tmpdir(), "pi-model-fixes-ui-"));
+process.env.PI_CODING_AGENT_DIR = dir;
+
+const ui = await import("../extensions/model-fixes/ui.ts");
+const config = await import("../extensions/model-fixes/config.ts");
+
+interface UiCtx {
+	mode: string;
+	hasUI: boolean;
+	ui: {
+		select: (title: string, options: string[]) => Promise<string | undefined>;
+		input: (title: string, placeholder?: string) => Promise<string | undefined>;
+		editor: (title: string, prefill?: string) => Promise<string | undefined>;
+		notify: (message: string, level?: string) => void;
+	};
+	modelRegistry: {
+		getAvailableOfType: (type: string) => Promise<readonly { provider: string; id: string }[]>;
+	};
+}
+
+function makeCtx(
+	selects: Array<string | undefined>,
+	inputs: Array<string | undefined> = [],
+	editors: Array<string | undefined> = [],
+	offered: string[][] = [],
+	notices: string[] = [],
+	models: Array<{ provider: string; id: string }> = [
+		{ provider: "openrouter", id: "~typesafe/jev-latest" },
+		{ provider: "openrouter", id: "typesafe/jev-1.14" },
+	],
+): UiCtx {
+	return {
+		mode: "print",
+		hasUI: true,
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				offered.push(options);
+				const want = selects.shift();
+				if (want === undefined) return undefined;
+				const exact = options.indexOf(want);
+				if (exact >= 0) return options[exact];
+				const prefix = options.find((option) => option.startsWith(want));
+				assert.ok(prefix !== undefined, `missing option ${want} in ${options.join(", ")}`);
+				return prefix;
+			},
+			input: async () => inputs.shift(),
+			editor: async () => editors.shift(),
+			notify: (message: string) => {
+				notices.push(message);
+			},
+		},
+		modelRegistry: {
+			getAvailableOfType: async () => models,
+		},
+	};
+}
+
+function resetSettings(): void {
+	rmSync(join(dir, "settings.json"), { force: true });
+}
+
+test("parseModelRef splits a provider and model and rejects a lone id", () => {
+	assert.deepEqual(ui.parseModelRef("openrouter/~typesafe/jev-latest"), {
+		provider: "openrouter",
+		model: "~typesafe/jev-latest",
+	});
+	assert.equal(ui.parseModelRef("no-slash"), undefined);
+	assert.equal(ui.parseModelRef("/model"), undefined);
+});
+
+test("classifierRows sorts the available models and adds the custom row", () => {
+	const rows = ui.classifierRows([
+		{ provider: "openrouter", id: "typesafe/jev-1.14" },
+		{ provider: "openrouter", id: "~typesafe/jev-latest" },
+		{ provider: "openrouter", id: "typesafe/jev-1.14" },
+	]);
+	assert.deepEqual(rows.map((row) => row.label), [
+		"openrouter/~typesafe/jev-latest",
+		"openrouter/typesafe/jev-1.14",
+		"Custom model…",
+	]);
+	assert.equal(rows[2].value, ui.CUSTOM_MODEL);
+});
+
+test("the tool guard switch turns off and saves", async () => {
+	resetSettings();
+	const ctx = makeCtx(["Tool guard", "Enabled", "off", "Back", "Done"]);
+	await ui.runModelFixesCommand(ctx as never);
+	const saved = await config.loadConfig();
+	assert.equal(saved.toolGuard.enabled, false);
+	assert.equal(saved.stopGuard.enabled, true);
+});
+
+test("the stop guard model picker takes an available classifier model", async () => {
+	resetSettings();
+	const ctx = makeCtx([
+		"Stop guard",
+		"Model: openrouter/~typesafe/jev-latest",
+		"openrouter/typesafe/jev-1.14",
+		"Back",
+		"Done",
+	]);
+	await ui.runModelFixesCommand(ctx as never);
+	const saved = await config.loadConfig();
+	assert.equal(saved.stopGuard.model, "typesafe/jev-1.14");
+	assert.equal(saved.stopGuard.provider, "openrouter");
+});
+
+test("a custom model reference is parsed and saved", async () => {
+	resetSettings();
+	const ctx = makeCtx(
+		["Tool guard", "Model: openrouter/~typesafe/jev-latest", "Custom model…", "Back", "Done"],
+		["openrouter/cloudflare/clef"],
+	);
+	await ui.runModelFixesCommand(ctx as never);
+	const saved = await config.loadConfig();
+	assert.equal(saved.toolGuard.model, "cloudflare/clef");
+	assert.equal(saved.toolGuard.provider, "openrouter");
+});
+
+test("an invalid threshold warns and keeps the old value", async () => {
+	resetSettings();
+	const notices: string[] = [];
+	const ctx = makeCtx(["Tool guard", "Threshold: 0.5", "Back", "Done"], ["2"], [], [], notices);
+	await ui.runModelFixesCommand(ctx as never);
+	const saved = await config.loadConfig();
+	assert.equal(saved.toolGuard.threshold, 0.5);
+	assert.ok(notices.some((line) => line.includes("Threshold must be")));
+});
+
+test("a blank prompt editor restores the default text", async () => {
+	resetSettings();
+	const ctx = makeCtx(["Tool guard", "Question: ", "Back", "Done"], [], ["   "]);
+	const before = await config.loadConfig();
+	await ui.runModelFixesCommand(ctx as never);
+	const saved = await config.loadConfig();
+	assert.equal(saved.toolGuard.question, before.toolGuard.question);
+});
+
+test("an edited prompt is saved", async () => {
+	resetSettings();
+	const ctx = makeCtx(["Stop guard", "Nudge: ", "Back", "Done"], [], ["Keep going with the task."]);
+	await ui.runModelFixesCommand(ctx as never);
+	const saved = await config.loadConfig();
+	assert.equal(saved.stopGuard.nudge, "Keep going with the task.");
+	const onDisk = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	assert.equal(onDisk.modelFixes.stopGuard.nudge, "Keep going with the task.");
+});
+
+test("criteria edits change one side only", async () => {
+	resetSettings();
+	const ctx = makeCtx(
+		["Tool guard", "Criteria: ", "false: ", "Back", "Done"],
+		[],
+		["The call is safe routine work."],
+	);
+	await ui.runModelFixesCommand(ctx as never);
+	const saved = await config.loadConfig();
+	assert.equal(saved.toolGuard.criteria.false, "The call is safe routine work.");
+	assert.ok(saved.toolGuard.criteria.true.length > 0);
+});
+
+test("the image guard byte limit is saved", async () => {
+	resetSettings();
+	const ctx = makeCtx(["Image guard", "Max request bytes: 4500000", "Back", "Done"], ["3000000"]);
+	await ui.runModelFixesCommand(ctx as never);
+	const saved = await config.loadConfig();
+	assert.equal(saved.imageGuard.maxRequestBytes, 3000000);
+});
+
+test("the non-TUI path prints a summary and saves nothing", async () => {
+	resetSettings();
+	const notices: string[] = [];
+	const ctx = makeCtx([], [], [], [], notices);
+	ctx.hasUI = false;
+	ctx.mode = "print";
+	await ui.runModelFixesCommand(ctx as never);
+	assert.equal(notices.length, 1);
+	assert.match(notices[0], /Stop guard: on/);
+	assert.match(notices[0], /Tool guard: on/);
+	assert.match(notices[0], /Image guard: on/);
+});
