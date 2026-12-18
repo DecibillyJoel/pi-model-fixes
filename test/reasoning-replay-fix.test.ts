@@ -93,6 +93,26 @@ test("an empty array signature is not replayable", () => {
 	assert.equal(hasReplayableReasoning(turn(JSON.stringify([]))), false);
 });
 
+test("a completions reasoning.text array is not replayable on Responses", () => {
+	const signature = JSON.stringify([{ type: "reasoning.text", text: "Check the file." }]);
+	assert.equal(hasReplayableReasoning(turn(signature, "openai-responses")), false);
+});
+
+test("a completions field-name signature with thinking is replayable", () => {
+	for (const field of ["reasoning", "reasoning_content", "reasoning_text"]) {
+		assert.equal(hasReplayableReasoning(turn(field, "openai-completions")), true);
+	}
+});
+
+test("a completions field-name signature with empty thinking is not replayable", () => {
+	const msg = {
+		role: "assistant",
+		api: "openai-completions",
+		content: [{ type: "thinking", thinking: "   ", thinkingSignature: "reasoning_content" }],
+	};
+	assert.equal(hasReplayableReasoning(msg), false);
+});
+
 function toolTurn(options: { signature: string; provider: string; api: string; model: string }) {
 	return {
 		role: "assistant",
@@ -224,6 +244,70 @@ test("replaySafeHistory synthesizes reasoning for a cross-API turn without think
 	};
 	assert.equal(parsed.type, "reasoning");
 	assert.ok(parsed.content?.some((entry) => entry.type === "reasoning_text" && (entry.text ?? "").trim()));
+});
+
+test("replaySafeHistory stamps completions turns that use field-name signatures", () => {
+	const msg = toolTurn({
+		signature: "reasoning_content",
+		provider: "openrouter",
+		api: "openai-completions",
+		model: "reasoning-a",
+	});
+	const out = replaySafeHistory([msg], {
+		provider: "openrouter",
+		api: "openai-completions",
+		id: "reasoning-b",
+		reasoning: true,
+	});
+	assert.notEqual(out[0], msg);
+	assert.equal(out[0].model, "reasoning-b");
+	const block = out[0].content[0] as { thinkingSignature?: string };
+	assert.equal(block.thinkingSignature, "reasoning_content");
+});
+
+test("replaySafeHistory replaces a completions array signature when targeting Responses", () => {
+	const arraySignature = JSON.stringify([{ type: "reasoning.text", text: "Check the file." }]);
+	const msg = toolTurn({
+		signature: arraySignature,
+		provider: "openrouter",
+		api: "openai-completions",
+		model: "reasoning-a",
+	});
+	const out = replaySafeHistory([msg], {
+		provider: "openai",
+		api: "openai-responses",
+		id: "gpt-b",
+		reasoning: true,
+	});
+	assert.notEqual(out[0], msg);
+	assert.equal(out[0].api, "openai-responses");
+	assert.equal(out[0].model, "gpt-b");
+	const block = out[0].content[0] as { type?: string; thinkingSignature?: string };
+	assert.equal(block.type, "thinking");
+	const parsed = JSON.parse(block.thinkingSignature ?? "null") as { type?: string; content?: unknown };
+	assert.equal(parsed.type, "reasoning");
+	assert.ok(Array.isArray(parsed.content) && parsed.content.length > 0);
+});
+
+test("replaySafeHistory replaces an array signature on a same-API Responses turn", () => {
+	const arraySignature = JSON.stringify([{ type: "reasoning.text", text: "Check the file." }]);
+	const msg = toolTurn({
+		signature: arraySignature,
+		provider: "openai",
+		api: "openai-responses",
+		model: "gpt-a",
+	});
+	const out = replaySafeHistory([msg], {
+		provider: "openai",
+		api: "openai-responses",
+		id: "gpt-a",
+		reasoning: true,
+	});
+	assert.notEqual(out[0], msg);
+	const block = out[0].content[0] as { thinkingSignature?: string };
+	const parsed = JSON.parse(block.thinkingSignature ?? "null") as { type?: string };
+	assert.equal(parsed.type, "reasoning");
+	assert.equal(Array.isArray(parsed), false);
 });
 
 test("replaySafeHistory skips a cross-API turn with an incompatible opaque signature", () => {

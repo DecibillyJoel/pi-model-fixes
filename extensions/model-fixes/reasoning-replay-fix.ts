@@ -94,49 +94,70 @@ function isReasoningModelTurn(ctx: ExtensionContext, msg: AnyMessage): boolean {
 	return /(?:^|[:/])(?:thinking|reason)/i.test(model);
 }
 
+/** Field-name signatures that the completions serializer replays as reasoning. */
+const COMPLETIONS_REASONING_FIELDS = new Set(["reasoning", "reasoning_content", "reasoning_text"]);
+
+function parseJsonSignature(signature: string): unknown | undefined {
+	try {
+		return JSON.parse(signature);
+	} catch {
+		return undefined;
+	}
+}
+
+/** Whether a parsed signature is a Responses reasoning item object. */
+function isResponsesReasoningItem(parsed: unknown): boolean {
+	return (
+		typeof parsed === "object" &&
+		parsed !== null &&
+		!Array.isArray(parsed) &&
+		(parsed as { type?: unknown }).type === "reasoning"
+	);
+}
+
+/** Whether a Responses reasoning item carries non-empty reasoning_text. */
+function hasResponsesReasoningText(parsed: unknown): boolean {
+	if (!isResponsesReasoningItem(parsed)) return false;
+	const item = parsed as { content?: unknown };
+	const content = Array.isArray(item.content) ? item.content : [];
+	return content.some((entry) => {
+		const entryBlock = entry as { type?: unknown; text?: unknown };
+		return (
+			entryBlock?.type === "reasoning_text" &&
+			typeof entryBlock.text === "string" &&
+			entryBlock.text.trim().length > 0
+		);
+	});
+}
+
 /**
  * Whether the turn carries a reasoning item the gateway accepts. Responses
  * APIs store reasoning as JSON, so a signed `thinking` block is replayable only
- * when its `thinkingSignature` parses to a Responses reasoning item with
- * non-empty `content[].reasoning_text` — the gateway rejects summary-only and
- * encrypted-only items. The completions API stores the same information as an
- * array of `reasoning.text` entries, so an array with a non-empty
- * `reasoning.text` text is replayable too. Other APIs use opaque signatures
- * (for example an Anthropic signature), so any non-empty signature is
- * replayable there.
+ * when its `thinkingSignature` parses to a Responses reasoning item object
+ * with non-empty `content[].reasoning_text` — the gateway rejects summary-only
+ * and encrypted-only items. The completions API accepts an array of
+ * `reasoning.text` entries or a field-name signature when `thinking` is
+ * non-empty. Other APIs use opaque signatures (for example an Anthropic
+ * signature), so any non-empty signature is replayable there.
  */
 export function hasReplayableReasoning(msg: AnyMessage): boolean {
 	if (!isAssistantMessage(msg)) return false;
-	const jsonApi = usesJsonReasoningSignature(msg.api);
 	return msg.content.some((block) => {
 		if (block.type !== "thinking" || !block.thinkingSignature) return false;
-		if (!jsonApi) return true;
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(block.thinkingSignature);
-		} catch {
-			return false;
-		}
-		if (typeof parsed !== "object" || parsed === null) return false;
-		if (Array.isArray(parsed)) {
+		if (isResponsesApi(msg.api)) return hasResponsesReasoningText(parseJsonSignature(block.thinkingSignature));
+		if (msg.api === "openai-completions") {
+			if (COMPLETIONS_REASONING_FIELDS.has(block.thinkingSignature)) {
+				return typeof block.thinking === "string" && block.thinking.trim().length > 0;
+			}
+			const parsed = parseJsonSignature(block.thinkingSignature);
+			if (!Array.isArray(parsed)) return false;
 			return parsed.some((entry) => {
 				const item = entry as { type?: unknown; text?: unknown };
 				return item?.type === "reasoning.text" && typeof item.text === "string" && item.text.trim().length > 0;
 			});
 		}
-		const item = parsed as { type?: unknown; content?: unknown };
-		if (item.type !== "reasoning") return false;
-		const content = Array.isArray(item.content) ? item.content : [];
-		return content.some((entry) => {
-			const entryBlock = entry as { type?: unknown; text?: unknown };
-			return entryBlock?.type === "reasoning_text" && typeof entryBlock.text === "string" && entryBlock.text.trim().length > 0;
-		});
+		return true;
 	});
-}
-
-/** Whether this API stores reasoning signatures as JSON. */
-function usesJsonReasoningSignature(api: string | undefined): boolean {
-	return responsesApiNeedsJsonSignatures(api) || api === "openai-completions";
 }
 
 /** Whether the serialized reasoning signature is a Responses JSON item. */
@@ -250,7 +271,10 @@ export function replaySafeHistory<T extends AnyMessage>(
 		// Responses APIs JSON-parse every retained signature once the turn looks same-model.
 		if (targetIsResponses && !thinkingSignaturesAreJson(msg)) return msg;
 		let next: AnyMessage = msg;
-		if (!hasReplayableReasoning(msg)) {
+		if (targetIsResponses && !thinkingSignaturesAreResponsesItems(msg)) {
+			// Replace JSON arrays and other non-reasoning JSON signatures with a valid item.
+			next = withSyntheticReasoning(msg);
+		} else if (!hasReplayableReasoning(msg)) {
 			if (!targetIsResponses) return msg;
 			next = withSyntheticReasoning(msg);
 		}
@@ -272,16 +296,20 @@ function responsesApiNeedsJsonSignatures(api: string | undefined): boolean {
 	return api === "openai-responses" || api === "azure-openai-responses" || api === "openai-codex-responses";
 }
 
-/** Whether every signed thinking block parses as JSON (safe for Responses replay). */
+/** Whether every signed thinking block parses as JSON (safe to parse for Responses replay). */
 function thinkingSignaturesAreJson(msg: AnyMessage & { content: ContentBlock[] }): boolean {
 	return msg.content.every((block) => {
 		if (block.type !== "thinking" || !block.thinkingSignature) return true;
-		try {
-			const parsed = JSON.parse(block.thinkingSignature);
-			return typeof parsed === "object" && parsed !== null;
-		} catch {
-			return false;
-		}
+		const parsed = parseJsonSignature(block.thinkingSignature);
+		return typeof parsed === "object" && parsed !== null;
+	});
+}
+
+/** Whether every signed thinking block is a Responses `{type:"reasoning"}` item. */
+function thinkingSignaturesAreResponsesItems(msg: AnyMessage & { content: ContentBlock[] }): boolean {
+	return msg.content.every((block) => {
+		if (block.type !== "thinking" || !block.thinkingSignature) return true;
+		return isResponsesReasoningItem(parseJsonSignature(block.thinkingSignature));
 	});
 }
 

@@ -111,6 +111,16 @@ export async function pickModel(
 	return parseModelRef(picked);
 }
 
+/** Save the menu config and report a write error without closing the menu. */
+async function saveMenuConfig(ctx: ExtensionCommandContext, config: ModelFixesConfig): Promise<void> {
+	try {
+		await saveConfig(config);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		ctx.ui.notify(`Could not save settings: ${message}`, "error");
+	}
+}
+
 async function editEnabled(
 	ctx: ExtensionCommandContext,
 	title: string,
@@ -224,6 +234,7 @@ async function editStopGuard(
 	while (true) {
 		const choice = await selectRow(ctx, "Stop guard", rows());
 		if (choice === undefined || choice === "back") return { ...config, stopGuard: current };
+		const before = JSON.stringify(current);
 		if (choice === "enabled") {
 			const value = await editEnabled(ctx, "Stop guard enabled", current.enabled);
 			if (value !== undefined) current = { ...current, enabled: value };
@@ -258,8 +269,10 @@ async function editStopGuard(
 			const value = await editTextValue(ctx, "Stop guard guideline", current.guideline);
 			if (value !== undefined) current = { ...current, guideline: value };
 		}
-		config = { ...config, stopGuard: current };
-		await saveConfig(config);
+		if (JSON.stringify(current) !== before) {
+			config = { ...config, stopGuard: current };
+			await saveMenuConfig(ctx, config);
+		}
 	}
 }
 
@@ -290,6 +303,7 @@ async function editToolGuard(
 	while (true) {
 		const choice = await selectRow(ctx, "Tool guard", rows());
 		if (choice === undefined || choice === "back") return { ...config, toolGuard: current };
+		const before = JSON.stringify(current);
 		if (choice === "enabled") {
 			const value = await editEnabled(ctx, "Tool guard enabled", current.enabled);
 			if (value !== undefined) current = { ...current, enabled: value };
@@ -339,8 +353,10 @@ async function editToolGuard(
 			const value = await editOption(ctx, "Headless flag", HEADLESS_VALUES, current.headlessFlag);
 			if (value !== undefined) current = { ...current, headlessFlag: value };
 		}
-		config = { ...config, toolGuard: current };
-		await saveConfig(config);
+		if (JSON.stringify(current) !== before) {
+			config = { ...config, toolGuard: current };
+			await saveMenuConfig(ctx, config);
+		}
 	}
 }
 
@@ -357,6 +373,7 @@ async function editImageGuard(
 	while (true) {
 		const choice = await selectRow(ctx, "Image guard", rows());
 		if (choice === undefined || choice === "back") return { ...config, imageGuard: current };
+		const before = JSON.stringify(current);
 		if (choice === "enabled") {
 			const value = await editEnabled(ctx, "Image guard enabled", current.enabled);
 			if (value !== undefined) current = { ...current, enabled: value };
@@ -370,8 +387,10 @@ async function editImageGuard(
 			);
 			if (value !== undefined) current = { ...current, maxRequestBytes: value };
 		}
-		config = { ...config, imageGuard: current };
-		await saveConfig(config);
+		if (JSON.stringify(current) !== before) {
+			config = { ...config, imageGuard: current };
+			await saveMenuConfig(ctx, config);
+		}
 	}
 }
 

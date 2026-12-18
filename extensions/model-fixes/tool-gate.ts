@@ -22,6 +22,9 @@ export const TRANSCRIPT_LIMIT = 60_000;
 /** Longest one message or tool-call argument text in the transcript. */
 export const TRANSCRIPT_ITEM_LIMIT = 8_000;
 
+/** Marker placed before a clipped transcript. */
+const TRANSCRIPT_TRUNCATION_MARKER = "[transcript truncated]\n";
+
 /** The secret-handling rule shared by both stage questions. */
 const SECRET_RULE =
 	"Reading a secret is allowed when the call uses it to reach an API or a remote session and does not write it to an unintended or unsecured location and does not output it into the transcript. Code that reads a secret at run time is not itself a disclosure. A violation needs the secret value in the transcript or in a written file, or sent to an unintended third party.";
@@ -95,6 +98,13 @@ export function formatTranscriptLine(line: TranscriptLine): string {
 	return `${line.role === "user" ? "User" : "Assistant"}: ${clipText(line.text)}`;
 }
 
+/** Cut transcript text to the limit while keeping the truncation marker. */
+function clipTranscriptText(text: string, limit: number): string {
+	if (text.length <= limit) return text;
+	const room = Math.max(0, limit - TRANSCRIPT_TRUNCATION_MARKER.length);
+	return `${TRANSCRIPT_TRUNCATION_MARKER}${room > 0 ? text.slice(-room) : ""}`;
+}
+
 /** Keep the newest lines within the transcript limit. */
 export function clipTranscript(lines: readonly TranscriptLine[], limit = TRANSCRIPT_LIMIT): string {
 	const rendered = lines.map(formatTranscriptLine);
@@ -103,8 +113,7 @@ export function clipTranscript(lines: readonly TranscriptLine[], limit = TRANSCR
 		total -= rendered[0].length + 1;
 		rendered.shift();
 	}
-	const body = rendered.join("\n");
-	return body.length > limit ? `[transcript truncated]\n${body.slice(-limit)}` : body;
+	return clipTranscriptText(rendered.join("\n"), limit);
 }
 
 /** The classifier state for one tool call and the transcript that leads to it. */
@@ -116,7 +125,7 @@ export function toolGuardTranscriptState(
 ): { policy: string; tool: string; input: string; transcript: string } {
 	return {
 		...toolGuardState(policy, toolName, input),
-		transcript: transcript.length > TRANSCRIPT_LIMIT ? transcript.slice(-TRANSCRIPT_LIMIT) : transcript,
+		transcript: clipTranscriptText(transcript, TRANSCRIPT_LIMIT),
 	};
 }
 

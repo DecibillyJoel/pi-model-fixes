@@ -26,6 +26,7 @@ const config = await import("../extensions/model-fixes/config.ts");
 
 interface Host {
 	start: (event?: unknown, ctx?: unknown) => Promise<unknown>;
+	shutdown: (event?: unknown, ctx?: unknown) => Promise<unknown>;
 	notices: string[];
 	ctx: unknown;
 }
@@ -36,7 +37,7 @@ function makeHost(options: {
 	catalog?: ReadonlyArray<{ provider: string; id: string }>;
 	withAvailableOfType?: boolean;
 }): Host {
-	const host: Host = { start: async () => undefined, notices: [], ctx: undefined };
+	const host: Host = { start: async () => undefined, shutdown: async () => undefined, notices: [], ctx: undefined };
 	const all = options.available ?? options.models ?? [];
 	const catalog = options.catalog ?? all;
 	const registry = {
@@ -64,6 +65,7 @@ function makeHost(options: {
 	const pi = {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => {
 			if (event === "session_start") host.start = handler;
+			if (event === "session_shutdown") host.shutdown = handler;
 		},
 	};
 	discovery.default(pi as never);
@@ -222,6 +224,63 @@ test("a disabled guard is left alone", async () => {
 	const host = makeHost({ available: AVAILABLE });
 	await host.start({}, host.ctx);
 	assert.equal(host.notices.length, 0);
+});
+
+test("discovery does not wait the retry window when empty settings can pick a model", async () => {
+	resetSettings();
+	const host = makeHost({ available: AVAILABLE });
+	const started = Date.now();
+	await host.start({}, host.ctx);
+	assert.ok(Date.now() - started < 1000);
+});
+
+test("discovery reloads settings before saving a discovered model", async () => {
+	resetSettings();
+	const notices: string[] = [];
+	const model = { provider: "openrouter", id: "~typesafe/jev-latest" };
+	let ready = false;
+	setTimeout(() => {
+		ready = true;
+		writeFileSync(
+			join(dir, "settings.json"),
+			JSON.stringify({ modelFixes: { stopGuard: { question: "Kept after discovery?" } } }),
+		);
+	}, 100);
+	const ctx = {
+		mode: "print",
+		hasUI: false,
+		ui: { notify: (text: string) => notices.push(text) },
+		modelRegistry: {
+			findOfType: (type: string, provider: string, id: string) =>
+				ready && type === "classifier" && provider === model.provider && id === model.id
+					? { ...model, api: "typesafe-system-one" }
+					: undefined,
+			getAvailableOfType: async (type: string) => (ready && type === "classifier" ? [model] : []),
+			getModelsOfType: (type: string) => (ready && type === "classifier" ? [model] : []),
+		},
+	};
+	const host = makeHost({ available: AVAILABLE });
+	await host.start({}, ctx);
+	assert.equal(notices.length, 2);
+	const stored = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	assert.equal(stored.modelFixes.stopGuard.question, "Kept after discovery?");
+	assert.equal(stored.modelFixes.stopGuard.provider, "openrouter");
+	assert.equal(stored.modelFixes.stopGuard.model, model.id);
+	assert.equal(stored.modelFixes.toolGuard.model, model.id);
+});
+
+test("session_shutdown clears the session classifier override", async () => {
+	resetSettings({
+		modelFixes: {
+			stopGuard: { provider: "openrouter", model: "gone" },
+			toolGuard: { provider: "radius", model: "clef" },
+		},
+	});
+	const host = makeHost({ available: AVAILABLE });
+	await host.start({}, host.ctx);
+	assert.equal((await config.loadConfig()).stopGuard.model, "~typesafe/jev-latest");
+	await host.shutdown({}, host.ctx);
+	assert.equal((await config.loadConfig()).stopGuard.model, "gone");
 });
 
 test("discovery waits while provider extensions are still loading", async () => {

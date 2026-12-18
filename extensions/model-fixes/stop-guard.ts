@@ -74,16 +74,29 @@ function warnOnce(ctx: ExtensionContext, state: StopGuardSessionState, text: str
 
 /** Reject when the signal aborts, even if the provider ignores the signal. */
 function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-	if (signal.aborted) return Promise.reject(new Error("aborted"));
+	if (signal.aborted) {
+		promise.catch(() => {});
+		return Promise.reject(new Error("aborted"));
+	}
 	return new Promise<T>((resolve, reject) => {
-		const onAbort = () => reject(new Error("aborted"));
+		let settled = false;
+		const onAbort = () => {
+			if (settled) return;
+			settled = true;
+			promise.catch(() => {});
+			reject(new Error("aborted"));
+		};
 		signal.addEventListener("abort", onAbort, { once: true });
 		promise.then(
 			(value) => {
+				if (settled) return;
+				settled = true;
 				signal.removeEventListener("abort", onAbort);
 				resolve(value);
 			},
 			(error) => {
+				if (settled) return;
+				settled = true;
 				signal.removeEventListener("abort", onAbort);
 				reject(error);
 			},
@@ -97,6 +110,7 @@ export async function judgeStop(
 	text: string,
 	config: StopGuardConfig,
 ): Promise<number | undefined> {
+	if (ctx.signal?.aborted) return undefined;
 	const model = ctx.modelRegistry.findOfType("classifier", config.provider, config.model);
 	if (!model) return undefined;
 	const controller = new AbortController();
@@ -137,6 +151,10 @@ export async function judgeStop(
 
 export default function registerStopGuard(pi: ExtensionAPI): void {
 	pi.on("session_start", async (_event, ctx) => {
+		sessionStates.delete(sessionKey(ctx));
+	});
+
+	pi.on("session_shutdown", async (_event, ctx) => {
 		sessionStates.delete(sessionKey(ctx));
 	});
 

@@ -89,7 +89,8 @@ function makeHost(
 			ctx,
 		);
 	const sessionStart = () => handlers.session_start({}, ctx);
-	return { notices, settle, sessionStart, ctx };
+	const sessionShutdown = () => handlers.session_shutdown({}, ctx);
+	return { notices, settle, sessionStart, sessionShutdown, ctx };
 }
 
 test("session_start resets the missing-classifier warning", async () => {
@@ -166,6 +167,34 @@ test("judgeStop links the context signal to the classifier signal", async () => 
 	const result = await pending;
 	assert.equal(result, undefined);
 	assert.equal(seenSignal?.aborted, true);
+});
+
+test("session_shutdown clears the session warning state", async () => {
+	const host = makeHost({ sessionId: "stop-shutdown" });
+	await host.settle();
+	await host.settle();
+	assert.equal(host.notices.length, 1);
+	await host.sessionShutdown();
+	await host.settle();
+	assert.equal(host.notices.length, 2);
+});
+
+test("judgeStop bails before classify on an aborted signal", async () => {
+	let calls = 0;
+	const host = makeHost({
+		classifier: true,
+		classify: () => {
+			calls += 1;
+			return Promise.resolve({ stopReason: "stop", answers: {} });
+		},
+	});
+	const controller = new AbortController();
+	controller.abort();
+	(host.ctx as { signal?: AbortSignal }).signal = controller.signal;
+	const loaded = await config.loadConfig();
+	const result = await stop.judgeStop(host.ctx as never, "Let me check the file.", loaded.stopGuard);
+	assert.equal(result, undefined);
+	assert.equal(calls, 0);
 });
 
 test("two sessions keep separate warnings", async () => {

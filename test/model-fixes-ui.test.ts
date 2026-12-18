@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,8 +75,9 @@ function makeCtx(
 	};
 }
 
-function resetSettings(): void {
+function resetSettings(value?: unknown): void {
 	rmSync(join(dir, "settings.json"), { force: true });
+	if (value !== undefined) writeFileSync(join(dir, "settings.json"), JSON.stringify(value));
 }
 
 test("parseModelRef splits a provider and model and rejects a lone id", () => {
@@ -109,6 +110,16 @@ test("the tool guard switch turns off and saves", async () => {
 	const saved = await config.loadConfig();
 	assert.equal(saved.toolGuard.enabled, false);
 	assert.equal(saved.stopGuard.enabled, true);
+	const onDisk = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	assert.equal(onDisk.modelFixes.stopGuard.question, "");
+	assert.equal(onDisk.modelFixes.toolGuard.question, "");
+});
+
+test("cancelling an edit does not save settings", async () => {
+	resetSettings();
+	const ctx = makeCtx(["Tool guard", "Enabled"]);
+	await ui.runModelFixesCommand(ctx as never);
+	assert.equal(existsSync(join(dir, "settings.json")), false);
 });
 
 test("the stop guard model picker takes an available classifier model", async () => {
@@ -167,15 +178,30 @@ test("an invalid threshold warns and keeps the old value", async () => {
 	const saved = await config.loadConfig();
 	assert.equal(saved.toolGuard.threshold, 0.5);
 	assert.ok(notices.some((line) => line.includes("Threshold must be")));
+	assert.equal(existsSync(join(dir, "settings.json")), false);
 });
 
 test("a blank prompt editor restores the default text", async () => {
-	resetSettings();
-	const ctx = makeCtx(["Tool guard", "Question: ", "Back", "Done"], [], ["   "]);
+	resetSettings({ modelFixes: { toolGuard: { question: "Custom question?" } } });
 	const before = await config.loadConfig();
+	assert.equal(before.toolGuard.question, "Custom question?");
+	const ctx = makeCtx(["Tool guard", "Question: Custom question?", "Back", "Done"], [], ["   "]);
 	await ui.runModelFixesCommand(ctx as never);
 	const saved = await config.loadConfig();
-	assert.equal(saved.toolGuard.question, before.toolGuard.question);
+	assert.equal(saved.toolGuard.question, config.DEFAULT_CONFIG.toolGuard.question);
+	const onDisk = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	assert.equal(onDisk.modelFixes.toolGuard.question, "");
+});
+
+test("a malformed settings file is reported and left untouched", async () => {
+	resetSettings();
+	const broken = "{ not json";
+	writeFileSync(join(dir, "settings.json"), broken);
+	const notices: string[] = [];
+	const ctx = makeCtx(["Tool guard", "Enabled", "off", "Back", "Done"], [], [], [], notices);
+	await ui.runModelFixesCommand(ctx as never);
+	assert.ok(notices.some((line) => line.includes("Could not save settings")));
+	assert.equal(readFileSync(join(dir, "settings.json"), "utf8"), broken);
 });
 
 test("an edited prompt is saved", async () => {

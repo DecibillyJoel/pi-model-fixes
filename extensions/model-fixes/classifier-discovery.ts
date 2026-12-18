@@ -8,6 +8,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import {
 	clearClassifierOverrides,
 	loadConfig,
+	loadStoredConfig,
 	saveConfig,
 	sessionKey,
 	setClassifierOverride,
@@ -125,9 +126,11 @@ const DISCOVERY_DELAY_MS = 500;
 /** Resolve the configured classifier, retrying while provider extensions load. */
 async function missingGuards(ctx: ExtensionContext, guards: GuardView[]): Promise<GuardView[]> {
 	let missing = unresolved(ctx, guards);
-	for (let attempt = 1; missing.length > 0 && attempt < DISCOVERY_ATTEMPTS; attempt += 1) {
+	let waiting = await waitingGuards(ctx, missing);
+	for (let attempt = 1; waiting.length > 0 && attempt < DISCOVERY_ATTEMPTS; attempt += 1) {
 		await new Promise((resolve) => setTimeout(resolve, DISCOVERY_DELAY_MS));
 		missing = unresolved(ctx, guards);
+		waiting = await waitingGuards(ctx, missing);
 	}
 	return missing;
 }
@@ -139,6 +142,21 @@ function unresolved(ctx: ExtensionContext, guards: GuardView[]): GuardView[] {
 			guard.model === "" ||
 			ctx.modelRegistry.findOfType("classifier", guard.provider, guard.model) === undefined,
 	);
+}
+
+/** Guards that still must wait for provider extensions to expose their models. */
+async function waitingGuards(ctx: ExtensionContext, guards: GuardView[]): Promise<GuardView[]> {
+	const waiting: GuardView[] = [];
+	for (const guard of guards) {
+		if (guard.provider !== "" && guard.model !== "") {
+			waiting.push(guard);
+			continue;
+		}
+		const candidates = await listCandidates(ctx);
+		const scoped = guard.provider === "" ? candidates : candidates.filter((row) => row.provider === guard.provider);
+		if (scoped.length === 0) waiting.push(guard);
+	}
+	return waiting;
 }
 
 /** Fill every enabled guard that names no model or an unavailable model. */
@@ -153,8 +171,7 @@ export async function discoverClassifiers(ctx: ExtensionContext): Promise<void> 
 	if (missing.length === 0) return;
 
 	const candidates = await listCandidates(ctx);
-	const next: ModelFixesConfig = { ...config };
-	let save = false;
+	const updates: Array<{ key: "stopGuard" | "toolGuard"; provider: string; model: string }> = [];
 	for (const guard of missing) {
 		const scoped = guard.provider === "" ? candidates : candidates.filter((row) => row.provider === guard.provider);
 		const picked = pickClassifier(scoped);
@@ -169,12 +186,7 @@ export async function discoverClassifiers(ctx: ExtensionContext): Promise<void> 
 		const label = `${picked.provider}/${picked.id}`;
 		const empty = guard.provider === "" || guard.model === "";
 		if (empty) {
-			if (guard.key === "stopGuard") {
-				next.stopGuard = { ...next.stopGuard, provider: picked.provider, model: picked.id };
-			} else {
-				next.toolGuard = { ...next.toolGuard, provider: picked.provider, model: picked.id };
-			}
-			save = true;
+			updates.push({ key: guard.key, provider: picked.provider, model: picked.id });
 			ctx.ui.notify(`${guard.label} classifier was empty. Set it to ${label}.`, "warning");
 		} else {
 			setClassifierOverride(guard.key, picked.provider, picked.id, session);
@@ -184,12 +196,32 @@ export async function discoverClassifiers(ctx: ExtensionContext): Promise<void> 
 			);
 		}
 	}
-	if (save) await saveConfig(next);
+	if (updates.length > 0) {
+		try {
+			let next: ModelFixesConfig = await loadStoredConfig();
+			for (const update of updates) {
+				if (update.key === "stopGuard") {
+					next = { ...next, stopGuard: { ...next.stopGuard, provider: update.provider, model: update.model } };
+				} else {
+					next = { ...next, toolGuard: { ...next.toolGuard, provider: update.provider, model: update.model } };
+				}
+			}
+			await saveConfig(next);
+		} catch (error) {
+			ctx.ui.notify(
+				`Classifier settings were not saved: ${error instanceof Error ? error.message : String(error)}`,
+				"error",
+			);
+		}
+	}
 }
 
 /** Register the session-start discovery hook. */
 export default function registerClassifierDiscovery(pi: ExtensionAPI): void {
 	pi.on("session_start", async (_event, ctx) => {
 		await discoverClassifiers(ctx);
+	});
+	pi.on("session_shutdown", async (_event, ctx) => {
+		clearClassifierOverrides(sessionKey(ctx));
 	});
 }

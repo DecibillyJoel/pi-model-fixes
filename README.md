@@ -36,11 +36,11 @@ To change the guard settings, run the `/model-fixes` command in pi. The command 
 - `Image guard: on|off` opens the image guard settings: enable switch and max request bytes.
 - `Done` closes the menu.
 
-Each change saves to `~/.pi/agent/settings.json` at once. A prompt with no text restores the default text. The model row opens a searchable picker of the classifier models that your key can reach, plus a `Custom model…` row for a `provider/model` reference. Type any part of a model name to filter the list. Without a user interface, the command prints the current settings and changes nothing.
+Each change saves to `~/.pi/agent/settings.json` at once. The menu saves only a changed value. Cancel or invalid input does not save. A prompt with no text restores the default text. The extension stores a prompt that uses the built-in text as an empty string. The model row opens a searchable picker of the classifier models that your key can reach, plus a `Custom model…` row for a `provider/model` reference. Type any part of a model name to filter the list. Without a user interface, the command prints the current settings and changes nothing.
 
 ## Configuration
 
-The extension reads and writes the `modelFixes` key in `~/.pi/agent/settings.json`.
+The extension reads and writes the `modelFixes` key in `~/.pi/agent/settings.json`. A missing `settings.json` file reads as empty. A malformed `settings.json` file stops a save. The extension shows an error and leaves the file unchanged.
 
 | Key | Meaning |
 | --- | --- |
@@ -88,7 +88,7 @@ A prompt key with an empty string or a missing key uses the built-in text. The s
 
 ## Classifier discovery
 
-The classifier settings start empty. On each session start, the extension looks for a classifier model through pi's model registry. The search runs for each guard that is on. The extension waits for the provider extensions to load their models. It repeats the check up to 8 times, with a 500 ms pause, while the configured classifier stays missing. The search starts after the wait.
+The classifier settings start empty. On each session start, the extension looks for a classifier model through pi's model registry. The search runs for each guard that is on. The extension waits for the provider extensions to load their models. It repeats the check up to 8 times, with a 500 ms pause. It waits while a configured classifier stays missing. It also waits while an empty classifier setting has no candidate model. The search starts after the wait. Before it saves a discovered model, it reads `settings.json` again.
 
 The search takes these steps, in order:
 
@@ -256,7 +256,7 @@ The placeholder text is `(reasoning not captured for this turn)`. Existing item 
 | `message_end` | Replaces the finalized assistant message before tool execution and before persistence. A new turn does not add a defect. |
 | `session_start` | Runs on `resume`, `reload` and `fork`. Scans the stored branch and appends branch-relative `context_edit` entries. The session file on disk then holds the healed turn. |
 
-The fix is provider-agnostic. It acts on the request target, not on the model of the turn. The fix skips a non-reasoning target. It requires JSON signatures only for Responses APIs. Other APIs keep their opaque signature strings.
+The fix is provider-agnostic. It acts on the request target, not on the model of the turn. The fix skips a non-reasoning target. A Responses target requires `{type:"reasoning"}` signature objects. It replaces a JSON array signature with a synthetic reasoning item. A completions target accepts a field-name signature such as `reasoning_content` when the thinking text is not empty. Other APIs keep their opaque signature strings.
 
 The `context_edit` entry is idempotent. It preserves earlier edits. The append-only session file is never rewritten.
 
@@ -271,7 +271,7 @@ The `session_start` hook needs internal pi APIs: `context.modelRegistry.find(...
 3. The stop guard warns once when the classifier is missing. The run ends at that stop.
 4. The tool guard warns once per session. The first problem allows the call and later calls run in the same way.
 5. The tool guard stops a denied run with `ctx.abort()`. The queued text moves to the editor and is not lost.
-6. Each guard keys its session state by the session id. Two sessions in one process keep separate warnings, continuation counts, policy caches and classifier fallbacks.
+6. Each guard keys its session state by the session id. Two sessions in one process keep separate warnings, continuation counts, policy caches and classifier fallbacks. Session shutdown removes the state for that session.
 
 ## Uninstall
 

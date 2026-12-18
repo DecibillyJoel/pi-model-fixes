@@ -113,16 +113,29 @@ export function clearPolicyCache(session?: string): void {
 
 /** Reject when the signal aborts, even if the provider ignores the signal. */
 function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-	if (signal.aborted) return Promise.reject(new Error("aborted"));
+	if (signal.aborted) {
+		promise.catch(() => {});
+		return Promise.reject(new Error("aborted"));
+	}
 	return new Promise<T>((resolve, reject) => {
-		const onAbort = () => reject(new Error("aborted"));
+		let settled = false;
+		const onAbort = () => {
+			if (settled) return;
+			settled = true;
+			promise.catch(() => {});
+			reject(new Error("aborted"));
+		};
 		signal.addEventListener("abort", onAbort, { once: true });
 		promise.then(
 			(value) => {
+				if (settled) return;
+				settled = true;
 				signal.removeEventListener("abort", onAbort);
 				resolve(value);
 			},
 			(error) => {
+				if (settled) return;
+				settled = true;
 				signal.removeEventListener("abort", onAbort);
 				reject(error);
 			},
@@ -138,6 +151,7 @@ async function askClassifier(
 	question: string,
 	criteria: { true: string; false: string },
 ): Promise<number | undefined> {
+	if (ctx.signal?.aborted) return undefined;
 	const model = ctx.modelRegistry.findOfType("classifier", config.provider, config.model);
 	if (!model) return undefined;
 	const controller = new AbortController();
@@ -479,7 +493,9 @@ async function runStage(
 ): Promise<StageResult> {
 	const headed = isHeaded(ctx);
 	while (true) {
+		if (ctx.signal?.aborted) return { kind: "stop", value: undefined };
 		const probability = await classify();
+		if (ctx.signal?.aborted) return { kind: "stop", value: undefined };
 		if (probability !== undefined) return { kind: "pass", probability };
 		const action = headed ? (stage === 1 ? config.stage1Failure : config.stage2Failure) : config.headlessFailure;
 		if (action === "warn") {
@@ -667,6 +683,12 @@ export default function registerToolGuard(pi: ExtensionAPI): void {
 	pi.on("session_start", async (_event, ctx) => {
 		const session = sessionKey(ctx);
 		clearPolicyCache(session);
+		sessionStates.delete(session);
+	});
+
+	pi.on("session_shutdown", async (_event, ctx) => {
+		const session = sessionKey(ctx);
+		policyCache.delete(session);
 		sessionStates.delete(session);
 	});
 

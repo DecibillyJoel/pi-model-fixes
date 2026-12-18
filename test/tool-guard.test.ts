@@ -48,6 +48,7 @@ interface ViewComponent {
 interface Harness {
 	handler: Handler;
 	sessionStart: () => Promise<unknown>;
+	sessionShutdown: () => Promise<unknown>;
 	notices: string[];
 	aborts: number;
 	ctx: unknown;
@@ -63,6 +64,7 @@ function makeHost(
 		decision?: "accept" | "deny";
 		keys?: string[];
 		rendered?: string[];
+		afterKeysRendered?: string[];
 		entries?: unknown[];
 		states?: unknown[];
 		questions?: string[];
@@ -73,6 +75,7 @@ function makeHost(
 	const host: Harness = {
 		handler: async () => undefined,
 		sessionStart: async () => undefined,
+		sessionShutdown: async () => undefined,
 		notices: [],
 		aborts: 0,
 		ctx: undefined,
@@ -102,6 +105,7 @@ function makeHost(
 				const component = factory(tui, theme, undefined, done);
 				if (options.rendered) options.rendered.push(component.render(100).join("\n"));
 				for (const key of options.keys ?? []) component.handleInput(key);
+				if (options.afterKeysRendered) options.afterKeysRendered.push(component.render(100).join("\n"));
 				return value;
 			},
 		},
@@ -136,6 +140,9 @@ function makeHost(
 			if (event === "tool_call") host.handler = handler;
 			if (event === "session_start") {
 				host.sessionStart = async () => (handler as unknown as (event: unknown, ctx: unknown) => Promise<unknown>)({}, ctx);
+			}
+			if (event === "session_shutdown") {
+				host.sessionShutdown = async () => (handler as unknown as (event: unknown, ctx: unknown) => Promise<unknown>)({}, ctx);
 			}
 		},
 	};
@@ -181,13 +188,17 @@ test("the window shows the tool name and the probability", async () => {
 
 test("a large call stays inside the viewport and scrolls", async () => {
 	const rendered: string[] = [];
+	const afterKeysRendered: string[] = [];
 	const keys = ["\u001b[6~"];
-	const host = makeHost({ probability: 0.75, decision: "accept", rendered, keys });
+	const host = makeHost({ probability: 0.75, decision: "accept", rendered, afterKeysRendered, keys });
 	await call(host, "bash", { command: "x ".repeat(4000) });
 	assert.equal(rendered.length, 1);
 	const text = rendered[0];
 	assert.ok(text.split("\n").length < 60);
 	assert.match(text, /lines 1-\d+ of \d+/);
+	const scrolled = afterKeysRendered[0];
+	assert.notEqual(scrolled, text);
+	assert.match(scrolled, /lines (?!1-)\d+-\d+ of \d+/);
 });
 
 test("escape denies the call", async () => {
@@ -493,6 +504,65 @@ test("session_start reloads the policy file", async () => {
 	assert.equal((states[2] as { policy: string }).policy.trim(), "Never delete user data.");
 	writeFileSync(join(dir, "AGENTS.md"), "Do not run destructive commands.\n");
 	await third.sessionStart();
+});
+
+test("a pre-aborted signal skips classify and opens no failure window", async () => {
+	writeToolGuardSettings({ stage1Failure: "prompt" });
+	const rendered: string[] = [];
+	let calls = 0;
+	const host = makeHost({ rendered });
+	const registry = (host.ctx as { modelRegistry: { classify: unknown } }).modelRegistry;
+	registry.classify = async () => {
+		calls += 1;
+		return { stopReason: "stop", answers: { policy_violation: { type: "bool", probability: 0.1 } } };
+	};
+	const controller = new AbortController();
+	controller.abort();
+	(host.ctx as { signal?: AbortSignal }).signal = controller.signal;
+	const result = await call(host);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.equal(result, undefined);
+	assert.equal(calls, 0);
+	assert.equal(rendered.length, 0);
+});
+
+test("an abort during a prompt-failure stage exits without opening the window", async () => {
+	writeToolGuardSettings({ stage1Failure: "prompt" });
+	const rendered: string[] = [];
+	let calls = 0;
+	let rejectLate: ((error: Error) => void) | undefined;
+	const host = makeHost({ rendered });
+	const registry = (host.ctx as { modelRegistry: { classify: unknown } }).modelRegistry;
+	registry.classify = () => {
+		calls += 1;
+		return new Promise((_resolve, reject) => {
+			rejectLate = reject;
+		});
+	};
+	const controller = new AbortController();
+	(host.ctx as { signal?: AbortSignal }).signal = controller.signal;
+	const pending = call(host);
+	setTimeout(() => controller.abort(), 10);
+	const result = await pending;
+	rejectLate?.(new Error("late rejection"));
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	assert.equal(result, undefined);
+	assert.equal(calls, 1);
+	assert.equal(rendered.length, 0);
+});
+
+test("session_shutdown clears the session warning state", async () => {
+	writeFileSync(join(dir, "settings.json"), JSON.stringify(BASE_SETTINGS));
+	writeFileSync(join(dir, "AGENTS.md"), "Do not run destructive commands.\n");
+	guard.clearPolicyCache();
+	const host = makeHost({ classifier: false, sessionId: "tg-shutdown" });
+	await call(host);
+	await call(host);
+	assert.equal(host.notices.length, 1);
+	await host.sessionShutdown();
+	await call(host);
+	assert.equal(host.notices.length, 2);
 });
 
 test("session_start resets the missing-classifier warning", async () => {

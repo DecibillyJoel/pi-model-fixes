@@ -12,6 +12,7 @@ import {
 	TOOL_GUARD_QUESTION,
 	TOOL_GUARD_TRANSCRIPT_CRITERIA,
 	TOOL_GUARD_TRANSCRIPT_QUESTION,
+	TRANSCRIPT_LIMIT,
 	toolGuardState,
 	toolGuardTranscriptState,
 } from "../extensions/model-fixes/tool-gate.ts";
@@ -107,6 +108,19 @@ test("the transcript state carries the policy, the tool, the input, and the tran
 	assert.equal(state.tool, "bash");
 	assert.ok(state.input.includes("ls"));
 	assert.equal(state.transcript, "User: hi");
+});
+
+test("a clipped transcript keeps its marker within the limit", () => {
+	const clipped = clipTranscript([{ role: "assistant", text: "x".repeat(100) }], 40);
+	assert.ok(clipped.startsWith("[transcript truncated]\n"));
+	assert.ok(clipped.length <= 40);
+});
+
+test("the transcript state keeps the marker when it crops a long transcript", () => {
+	const raw = "[transcript truncated]\n" + "x".repeat(TRANSCRIPT_LIMIT + 100);
+	const state = toolGuardTranscriptState("rule", "bash", { command: "ls" }, raw);
+	assert.ok(state.transcript.startsWith("[transcript truncated]\n"));
+	assert.ok(state.transcript.length <= TRANSCRIPT_LIMIT);
 });
 
 test("both stage questions allow a run-time secret read and an upload to the task API", () => {

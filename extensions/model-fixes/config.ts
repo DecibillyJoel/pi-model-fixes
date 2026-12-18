@@ -152,7 +152,9 @@ export const DEFAULT_CONFIG: ModelFixesConfig = {
 
 /** A whole number above zero, else the fallback. */
 function positive(value: unknown, fallback: number): number {
-	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.trunc(value) : fallback;
+	if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+	const whole = Math.trunc(value);
+	return whole > 0 ? whole : fallback;
 }
 
 /** The largest accepted classifier timeout in milliseconds. */
@@ -244,18 +246,66 @@ export async function loadStoredConfig(): Promise<ModelFixesConfig> {
 
 /** Read the whole settings.json object, or an empty object when it is missing. */
 async function readSettings(): Promise<Record<string, unknown>> {
+	let raw: string;
 	try {
-		const parsed = JSON.parse(await readFile(SETTINGS_PATH, "utf8"));
-		return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
-	} catch {
-		return {};
+		raw = await readFile(SETTINGS_PATH, "utf8");
+	} catch (error) {
+		if ((error as { code?: unknown }).code === "ENOENT") return {};
+		throw error;
 	}
+	const parsed = JSON.parse(raw);
+	return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+}
+
+/** Store a built-in prompt as an empty string so later upgrades still apply. */
+function storedPrompt(value: string, fallback: string): string {
+	const trimmed = value.trim();
+	return trimmed && trimmed !== fallback ? trimmed : "";
+}
+
+/** Prepare a config for settings.json, leaving built-in prompts empty. */
+function configForStorage(config: ModelFixesConfig): ModelFixesConfig {
+	return {
+		...config,
+		stopGuard: {
+			...config.stopGuard,
+			question: storedPrompt(config.stopGuard.question, DEFAULT_CONFIG.stopGuard.question),
+			criteria: {
+				true: storedPrompt(config.stopGuard.criteria.true, DEFAULT_CONFIG.stopGuard.criteria.true),
+				false: storedPrompt(config.stopGuard.criteria.false, DEFAULT_CONFIG.stopGuard.criteria.false),
+			},
+			nudge: storedPrompt(config.stopGuard.nudge, DEFAULT_CONFIG.stopGuard.nudge),
+			guideline: storedPrompt(config.stopGuard.guideline, DEFAULT_CONFIG.stopGuard.guideline),
+		},
+		toolGuard: {
+			...config.toolGuard,
+			question: storedPrompt(config.toolGuard.question, DEFAULT_CONFIG.toolGuard.question),
+			criteria: {
+				true: storedPrompt(config.toolGuard.criteria.true, DEFAULT_CONFIG.toolGuard.criteria.true),
+				false: storedPrompt(config.toolGuard.criteria.false, DEFAULT_CONFIG.toolGuard.criteria.false),
+			},
+			transcriptQuestion: storedPrompt(
+				config.toolGuard.transcriptQuestion,
+				DEFAULT_CONFIG.toolGuard.transcriptQuestion,
+			),
+			transcriptCriteria: {
+				true: storedPrompt(
+					config.toolGuard.transcriptCriteria.true,
+					DEFAULT_CONFIG.toolGuard.transcriptCriteria.true,
+				),
+				false: storedPrompt(
+					config.toolGuard.transcriptCriteria.false,
+					DEFAULT_CONFIG.toolGuard.transcriptCriteria.false,
+				),
+			},
+		},
+	};
 }
 
 /** Write the `modelFixes` block of settings.json and keep every other key. */
 export async function saveConfig(config: ModelFixesConfig): Promise<void> {
 	const settings = await readSettings();
-	settings.modelFixes = config;
+	settings.modelFixes = configForStorage(config);
 	await mkdir(dirname(SETTINGS_PATH), { recursive: true });
 	await writeFile(SETTINGS_PATH, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 }
