@@ -19,6 +19,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+          path: repo
 
       - name: Check out repo-ops
         uses: actions/checkout@v4
@@ -29,8 +30,9 @@ jobs:
 
       - name: Read config
         id: config
+        working-directory: repo
         run: |
-          config=$(node .repo-ops/scripts/config.mjs)
+          config=$(node ../.repo-ops/scripts/config.mjs)
           nodeVersion=$(jq -r '.build.nodeVersion' <<<"$config")
           echo "nodeVersion=${nodeVersion}" >> "$GITHUB_OUTPUT"
 
@@ -44,17 +46,19 @@ jobs:
         run: npm ci
 
       - name: Build
-        run: node .repo-ops/scripts/build.mjs
+        working-directory: repo
+        run: node ../.repo-ops/scripts/build.mjs
 
       - name: Read artifact patterns
         id: artifacts
+        working-directory: repo
         run: |
-          patterns=$(node .repo-ops/scripts/assets.mjs --artifacts)
+          patterns=$(node ../.repo-ops/scripts/assets.mjs --artifacts)
           if [ -n "$patterns" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
             {
               echo "patterns<<EOF"
-              echo "$patterns"
+              printf '%s\n' "$patterns" | sed '/^$/d; s|^|repo/|'
               echo "EOF"
             } >> "$GITHUB_OUTPUT"
           else
