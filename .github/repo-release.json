@@ -1,0 +1,18 @@
+{
+  "tagFormat": "v{version}",
+  "version": {
+    "kind": "semver",
+    "fields": [{ "path": "package.json", "field": "version" }],
+    "lockfile": "package-lock.json",
+    "prereleaseLabel": "rc"
+  },
+  "build": {
+    "nodeVersion": "22",
+    "install": "npm ci",
+    "test": "npm run typecheck && npm test",
+    "build": "",
+    "pack": "",
+    "artifactPaths": []
+  },
+  "release": { "enabled": true, "assets": [], "packageWorkflow": "" }
+}

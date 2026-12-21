@@ -1,0 +1,69 @@
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Set a commit or branch to build. An empty value builds the default ref.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Check out repo-ops
+        uses: actions/checkout@v4
+        with:
+          repository: DecibillyJoel/repo-ops
+          ref: v1
+          path: .repo-ops
+
+      - name: Read config
+        id: config
+        run: |
+          config=$(node .repo-ops/scripts/config.mjs)
+          nodeVersion=$(jq -r '.build.nodeVersion' <<<"$config")
+          echo "nodeVersion=${nodeVersion}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.config.outputs.nodeVersion }}
+
+      - name: Install repo-ops
+        working-directory: .repo-ops
+        run: npm ci
+
+      - name: Build
+        run: node .repo-ops/scripts/build.mjs
+
+      - name: Read artifact patterns
+        id: artifacts
+        run: |
+          patterns=$(node .repo-ops/scripts/assets.mjs --artifacts)
+          if [ -n "$patterns" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "patterns<<EOF"
+              echo "$patterns"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload artifacts
+        if: steps.artifacts.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-artifacts
+          path: ${{ steps.artifacts.outputs.patterns }}
