@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+# Blocks all cache access. Added to GitHub Actions in September 2026.
+cache-mode: none
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,14 +21,16 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ inputs.ref }}
           path: repo
 
       - name: Check out repo-ops
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           repository: DecibillyJoel/repo-ops
-          ref: v1
+          ref: v2
           path: .repo-ops
 
       - name: Read config
@@ -70,7 +75,7 @@ jobs:
 
       - name: Upload artifacts
         if: steps.artifacts.outputs.enabled == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-artifacts
           path: ${{ steps.artifacts.outputs.patterns }}

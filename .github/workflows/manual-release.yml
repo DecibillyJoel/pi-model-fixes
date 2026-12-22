@@ -50,14 +50,16 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
           path: repo
 
       - name: Check out repo-ops
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           repository: DecibillyJoel/repo-ops
-          ref: v1
+          ref: v2
           path: .repo-ops
 
       - name: Read config
@@ -79,6 +81,11 @@ jobs:
       - name: Install repo-ops
         working-directory: .repo-ops
         run: npm ci
+
+      - name: Configure git authentication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh auth setup-git
 
       - name: Plan version
         id: plan
