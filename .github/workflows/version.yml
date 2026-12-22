@@ -38,9 +38,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write
-  actions: write
+permissions: {}
 
 concurrency:
   group: repo-ops-release
@@ -48,6 +46,9 @@ concurrency:
 
 jobs:
   release:
+    permissions:
+      contents: write
+      actions: write
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
